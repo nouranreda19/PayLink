@@ -12,4 +12,14 @@ class LedgerEntry:
 
 
 def calculate_balances(entries: list[LedgerEntry]) -> WalletBalances:
-    raise NotImplementedError
+    available = Decimal("0.00")
+    held = Decimal("0.00")
+
+    for entry in entries:
+        available += entry.available_delta
+        held += entry.hold_delta
+
+    return WalletBalances(
+        available=available,
+        held=held,
+    )
