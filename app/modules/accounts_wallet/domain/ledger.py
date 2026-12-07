@@ -12,12 +12,14 @@ class LedgerEntry:
 
 
 def calculate_balances(entries: list[LedgerEntry]) -> WalletBalances:
-    available = Decimal("0.00")
-    held = Decimal("0.00")
-
-    for entry in entries:
-        available += entry.available_delta
-        held += entry.hold_delta
+    available = sum(
+        (entry.available_delta for entry in entries),
+        Decimal("0.00"),
+    )
+    held = sum(
+        (entry.hold_delta for entry in entries),
+        Decimal("0.00"),
+    )
 
     return WalletBalances(
         available=available,

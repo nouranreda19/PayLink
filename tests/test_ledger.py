@@ -40,3 +40,9 @@ def test_calculate_balances_sums_available_and_held_deltas():
 
     assert balances.available == Decimal("0.30")
     assert balances.held == Decimal("0.30")
+
+def test_calculate_balances_returns_zero_for_empty_ledger():
+    balances = calculate_balances([])
+
+    assert balances.available == Decimal("0.00")
+    assert balances.held == Decimal("0.00")
