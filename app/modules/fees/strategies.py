@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 
 class FixedFeeStrategy:
@@ -6,7 +6,7 @@ class FixedFeeStrategy:
         self.fixed_fee = fixed_fee
 
     def calculate(self, bill_amount: Decimal) -> Decimal:
-        raise NotImplementedError
+        return self.fixed_fee
 
 
 class PercentageFeeStrategy:
@@ -15,7 +15,12 @@ class PercentageFeeStrategy:
         self.min_fee = min_fee
 
     def calculate(self, bill_amount: Decimal) -> Decimal:
-        raise NotImplementedError
+        fee = bill_amount * self.rate
+        fee = max(fee, self.min_fee)
+
+        return fee.quantize(
+            Decimal("0.01"), rounding=ROUND_CEILING
+        )
 
 
 class TieredFeeStrategy:
@@ -30,4 +35,7 @@ class TieredFeeStrategy:
         self.upper_fee = upper_fee
 
     def calculate(self, bill_amount: Decimal) -> Decimal:
-        raise NotImplementedError
+        if bill_amount <= self.threshold:
+            return self.lower_fee
+
+        return self.upper_fee
