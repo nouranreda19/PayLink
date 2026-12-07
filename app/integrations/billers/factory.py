@@ -1,5 +1,6 @@
-from app.shared.ports.biller_port import BillerPort
+
 from app.integrations.billers.electroco import ElectroCoAdapter
+from app.shared.ports.biller_port import BillerPort
 
 
 class BillerFactory:
@@ -8,7 +9,6 @@ class BillerFactory:
         """
         Return the correct adapter based on the biller code.
         """
-
         biller_code = biller_code.strip().upper()
 
         if biller_code == "ELECTRO_CO":
