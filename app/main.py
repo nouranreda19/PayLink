@@ -1,4 +1,5 @@
-﻿from collections.abc import Generator
+from collections.abc import Generator
+from typing import Annotated
 
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
@@ -23,7 +24,7 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
-def build_payment_service(db: Session = Depends(get_db)) -> PaymentService:
+def build_payment_service(db: Annotated[Session, Depends(get_db)]) -> PaymentService:
     """
     Composition root for PaymentService.
     TODO(team-integration): Replace None placeholders with concrete adapters:

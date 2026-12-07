@@ -1,4 +1,6 @@
-﻿from fastapi import APIRouter, Depends, Header, HTTPException, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel
 
 from app.modules.payments.commands import (
@@ -45,7 +47,7 @@ def get_payment_service() -> PaymentService:
 @router.post("/inquire", response_model=InquiryResponse)
 def inquire_bill(
     req: InquiryRequest,
-    service: PaymentService = Depends(get_payment_service),
+    service: Annotated[PaymentService, Depends(get_payment_service)],
 ) -> InquiryResponse:
     try:
         return service.inquire_bill(req)
@@ -60,8 +62,8 @@ def inquire_bill(
 @router.post("/pay", response_model=PaymentResponse, status_code=status.HTTP_201_CREATED)
 def pay_bill(
     req: PayBillRequest,
-    idempotency_key: str = Header(..., alias="Idempotency-Key"),
-    service: PaymentService = Depends(get_payment_service),
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+    service: Annotated[PaymentService, Depends(get_payment_service)],
 ) -> PaymentResponse:
     if not idempotency_key.strip():
         raise HTTPException(
@@ -86,7 +88,7 @@ def pay_bill(
 def handle_biller_callback(
     biller_code: str,
     payload: BillerCallbackPayload,
-    service: PaymentService = Depends(get_payment_service),
+    service: Annotated[PaymentService, Depends(get_payment_service)],
 ) -> PaymentResponse:
     try:
         HandleBillerCallbackCommand(
@@ -114,7 +116,7 @@ def handle_biller_callback(
 
 @router.post("/tasks/run-due")
 def run_due_payment_tasks(
-    service: PaymentService = Depends(get_payment_service),
+    service: Annotated[PaymentService, Depends(get_payment_service)],
 ) -> dict[str, int]:
     processed = PaymentCommandInvoker(service).run_due_tasks()
     return {"processed": processed}
@@ -123,7 +125,7 @@ def run_due_payment_tasks(
 @router.get("/{reference}", response_model=SupportPaymentDetailResponse)
 def get_payment_detail(
     reference: str,
-    service: PaymentService = Depends(get_payment_service),
+    service: Annotated[PaymentService, Depends(get_payment_service)],
 ) -> SupportPaymentDetailResponse:
     try:
         return service.get_payment_detail(reference)
