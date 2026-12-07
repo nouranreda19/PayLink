@@ -1,7 +1,14 @@
+from abc import ABC, abstractmethod
 from decimal import ROUND_CEILING, Decimal
 
 
-class FixedFeeStrategy:
+class FeeStrategy(ABC):
+    @abstractmethod
+    def calculate(self, bill_amount: Decimal) -> Decimal:
+        pass
+
+
+class FixedFeeStrategy(FeeStrategy):
     def __init__(self, fixed_fee: Decimal):
         self.fixed_fee = fixed_fee
 
@@ -9,7 +16,7 @@ class FixedFeeStrategy:
         return self.fixed_fee
 
 
-class PercentageFeeStrategy:
+class PercentageFeeStrategy(FeeStrategy):
     def __init__(self, rate: Decimal, min_fee: Decimal):
         self.rate = rate
         self.min_fee = min_fee
@@ -23,7 +30,7 @@ class PercentageFeeStrategy:
         )
 
 
-class TieredFeeStrategy:
+class TieredFeeStrategy(FeeStrategy):
     def __init__(
         self,
         threshold: Decimal,
