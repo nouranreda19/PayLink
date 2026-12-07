@@ -1,10 +1,11 @@
 import pytest
-from app.shared.clock import FakeClock
+
 from app.modules.payments.state_machine import (
+    InvalidStateTransitionError,
     PaymentLifecycle,
     PaymentStatus,
-    InvalidStateTransitionError,
 )
+from app.shared.clock import FakeClock
 
 
 # 1. ALL 9 ALLOWED TRANSITIONS (Section 2.5)

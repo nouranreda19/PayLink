@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 
@@ -10,12 +10,12 @@ class Clock(Protocol):
 
 class SystemClock:
     def now(self) -> datetime:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
 
 
 class FakeClock:
     def __init__(self, initial_time: datetime | None = None) -> None:
-        self._now = initial_time or datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
+        self._now = initial_time or datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
 
     def now(self) -> datetime:
         return self._now

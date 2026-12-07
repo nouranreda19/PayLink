@@ -1,11 +1,14 @@
-﻿from collections.abc import Generator
+from collections.abc import Generator
+from typing import Annotated
+
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 
+from app.modules.payments.router import get_payment_service
+from app.modules.payments.router import router as payments_router
+from app.modules.payments.service import PaymentService
 from app.shared.clock import SystemClock
 from app.shared.database import Base, SessionLocal, engine
-from app.modules.payments.router import get_payment_service, router as payments_router
-from app.modules.payments.service import PaymentService
 
 # Ensure payment tables exist when running locally
 Base.metadata.create_all(bind=engine)
@@ -21,7 +24,7 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
-def build_payment_service(db: Session = Depends(get_db)) -> PaymentService:
+def build_payment_service(db: Annotated[Session, Depends(get_db)]) -> PaymentService:
     """
     Composition root for PaymentService.
     TODO(team-integration): Replace None placeholders with concrete adapters:

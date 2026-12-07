@@ -4,15 +4,9 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 from uuid import UUID
+
 from sqlalchemy.orm import Session
 
-from app.shared.clock import Clock
-from app.shared.ports.audit_service import AuditActor, AuditEntityRef, AuditService
-from app.shared.ports.biller_port import BillerPayStatus, BillerPort
-from app.shared.ports.catalog_port import CatalogPort
-from app.shared.ports.fee_port import FeePort
-from app.shared.ports.fraud_port import FraudPort
-from app.shared.ports.wallet_port import WalletPort
 from app.modules.payments.models import (
     BillInquiry,
     IdempotencyKey,
@@ -28,6 +22,13 @@ from app.modules.payments.schemas import (
     SupportPaymentDetailResponse,
 )
 from app.modules.payments.state_machine import PaymentLifecycle
+from app.shared.clock import Clock
+from app.shared.ports.audit_service import AuditActor, AuditEntityRef, AuditService
+from app.shared.ports.biller_port import BillerPayStatus, BillerPort
+from app.shared.ports.catalog_port import CatalogPort
+from app.shared.ports.fee_port import FeePort
+from app.shared.ports.fraud_port import FraudPort
+from app.shared.ports.wallet_port import WalletPort
 
 
 class InquiryNotFoundError(Exception):
