@@ -1,0 +1,131 @@
+﻿from fastapi import APIRouter, Depends, Header, HTTPException, status
+from pydantic import BaseModel
+
+from app.shared.ports.biller_port import (
+    BillerError,
+    BillerPayStatus,
+    BillerUnavailableError,
+)
+from app.shared.ports.catalog_port import CatalogValidationError
+from app.shared.ports.wallet_port import InsufficientFundsError, WalletNotFoundError
+from app.modules.payments.commands import (
+    HandleBillerCallbackCommand,
+    PaymentCommandInvoker,
+)
+from app.modules.payments.schemas import (
+    InquiryRequest,
+    InquiryResponse,
+    PayBillRequest,
+    PaymentResponse,
+    SupportPaymentDetailResponse,
+)
+from app.modules.payments.service import (
+    AmountMismatchError,
+    IdempotencyConflictError,
+    InquiryNotFoundError,
+    PaymentNotFoundError,
+    PaymentService,
+)
+
+router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
+
+
+class BillerCallbackPayload(BaseModel):
+    payment_ref: str
+    status: BillerPayStatus
+    biller_ref: str | None = None
+    reason: str | None = None
+
+
+def get_payment_service() -> PaymentService:
+    """Dependency placeholder overridden in app/main.py and tests."""
+    raise RuntimeError("PaymentService dependency is not configured.")
+
+
+@router.post("/inquire", response_model=InquiryResponse)
+def inquire_bill(
+    req: InquiryRequest,
+    service: PaymentService = Depends(get_payment_service),
+) -> InquiryResponse:
+    try:
+        return service.inquire_bill(req)
+    except CatalogValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except BillerUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except BillerError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+
+
+@router.post("/pay", response_model=PaymentResponse, status_code=status.HTTP_201_CREATED)
+def pay_bill(
+    req: PayBillRequest,
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    service: PaymentService = Depends(get_payment_service),
+) -> PaymentResponse:
+    if not idempotency_key.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Idempotency-Key header cannot be blank.",
+        )
+    try:
+        return service.pay_bill(idempotency_key=idempotency_key, req=req)
+    except IdempotencyConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except InquiryNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except (CatalogValidationError, AmountMismatchError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except WalletNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except InsufficientFundsError as exc:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc))
+
+
+@router.post("/callbacks/{biller_code}", response_model=PaymentResponse)
+def handle_biller_callback(
+    biller_code: str,
+    payload: BillerCallbackPayload,
+    service: PaymentService = Depends(get_payment_service),
+) -> PaymentResponse:
+    try:
+        HandleBillerCallbackCommand(
+            service=service,
+            payment_ref=payload.payment_ref,
+            status=payload.status,
+            biller_ref=payload.biller_ref,
+            reason=payload.reason,
+        ).execute()
+        detail = service.get_payment_detail(payload.payment_ref)
+        return PaymentResponse(
+            reference=detail.reference,
+            status=detail.status,
+            bill_amount=detail.bill_amount,
+            fee_amount=detail.fee_amount,
+            total_amount=detail.total_amount,
+            commission_amount=detail.commission_amount,
+            failure_reason=detail.failure_reason,
+            biller_ref=detail.biller_ref,
+            created_at=detail.created_at,
+        )
+    except PaymentNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+@router.post("/tasks/run-due")
+def run_due_payment_tasks(
+    service: PaymentService = Depends(get_payment_service),
+) -> dict[str, int]:
+    processed = PaymentCommandInvoker(service).run_due_tasks()
+    return {"processed": processed}
+
+
+@router.get("/{reference}", response_model=SupportPaymentDetailResponse)
+def get_payment_detail(
+    reference: str,
+    service: PaymentService = Depends(get_payment_service),
+) -> SupportPaymentDetailResponse:
+    try:
+        return service.get_payment_detail(reference)
+    except PaymentNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
