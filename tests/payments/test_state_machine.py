@@ -132,3 +132,17 @@ def test_state_history_records_every_transition():
     assert p.history[2].from_state == PaymentStatus.SENT_TO_BILLER
     assert p.history[2].to_state == PaymentStatus.COMPLETED
     assert p.history[2].timestamp == clock.now()
+def test_rehydrate_from_persisted_status():
+    clock = FakeClock()
+    p = PaymentLifecycle(
+        payment_ref="PAY-DB-1",
+        clock=clock,
+        initial_status=PaymentStatus.UNKNOWN,
+    )
+    assert p.status == PaymentStatus.UNKNOWN
+    assert p.history == []
+
+    p.confirm(reason="Confirmed on retry")
+    assert p.status == PaymentStatus.COMPLETED
+    assert len(p.history) == 1
+    assert p.history[0].from_state == PaymentStatus.UNKNOWN
