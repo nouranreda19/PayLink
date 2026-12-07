@@ -1,13 +1,6 @@
 ﻿from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel
 
-from app.shared.ports.biller_port import (
-    BillerError,
-    BillerPayStatus,
-    BillerUnavailableError,
-)
-from app.shared.ports.catalog_port import CatalogValidationError
-from app.shared.ports.wallet_port import InsufficientFundsError, WalletNotFoundError
 from app.modules.payments.commands import (
     HandleBillerCallbackCommand,
     PaymentCommandInvoker,
@@ -26,6 +19,13 @@ from app.modules.payments.service import (
     PaymentNotFoundError,
     PaymentService,
 )
+from app.shared.ports.biller_port import (
+    BillerError,
+    BillerPayStatus,
+    BillerUnavailableError,
+)
+from app.shared.ports.catalog_port import CatalogValidationError
+from app.shared.ports.wallet_port import InsufficientFundsError, WalletNotFoundError
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
 
@@ -45,7 +45,7 @@ def get_payment_service() -> PaymentService:
 @router.post("/inquire", response_model=InquiryResponse)
 def inquire_bill(
     req: InquiryRequest,
-    service: PaymentService = Depends(get_payment_service),
+    service: PaymentService = Depends(get_payment_service),  # noqa: B008
 ) -> InquiryResponse:
     try:
         return service.inquire_bill(req)
@@ -61,7 +61,7 @@ def inquire_bill(
 def pay_bill(
     req: PayBillRequest,
     idempotency_key: str = Header(..., alias="Idempotency-Key"),
-    service: PaymentService = Depends(get_payment_service),
+    service: PaymentService = Depends(get_payment_service),  # noqa: B008
 ) -> PaymentResponse:
     if not idempotency_key.strip():
         raise HTTPException(
@@ -86,7 +86,7 @@ def pay_bill(
 def handle_biller_callback(
     biller_code: str,
     payload: BillerCallbackPayload,
-    service: PaymentService = Depends(get_payment_service),
+    service: PaymentService = Depends(get_payment_service),   # noqa: B008
 ) -> PaymentResponse:
     try:
         HandleBillerCallbackCommand(
@@ -114,7 +114,7 @@ def handle_biller_callback(
 
 @router.post("/tasks/run-due")
 def run_due_payment_tasks(
-    service: PaymentService = Depends(get_payment_service),
+    service: PaymentService = Depends(get_payment_service),  # noqa: B008
 ) -> dict[str, int]:
     processed = PaymentCommandInvoker(service).run_due_tasks()
     return {"processed": processed}
@@ -123,7 +123,7 @@ def run_due_payment_tasks(
 @router.get("/{reference}", response_model=SupportPaymentDetailResponse)
 def get_payment_detail(
     reference: str,
-    service: PaymentService = Depends(get_payment_service),
+    service: PaymentService = Depends(get_payment_service),  # noqa: B008
 ) -> SupportPaymentDetailResponse:
     try:
         return service.get_payment_detail(reference)

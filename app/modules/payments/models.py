@@ -1,8 +1,10 @@
 ﻿import uuid
 from datetime import datetime
 from decimal import Decimal
-from sqlalchemy import DateTime, ForeignKey, Integer, JSON, Numeric, String, Text
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.shared.database import Base
 
 
