@@ -1,5 +1,6 @@
 ﻿from decimal import Decimal
 from uuid import UUID
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -7,11 +8,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.modules.payments.router import get_payment_service, router
+from app.modules.payments.service import PaymentService
 from app.shared.clock import FakeClock
 from app.shared.database import Base
 from app.shared.ports.biller_port import BillerPayStatus
-from app.modules.payments.router import get_payment_service, router
-from app.modules.payments.service import PaymentService
 from tests.payments.fakes import (
     FakeAuditService,
     FakeBillerPort,
