@@ -1,9 +1,9 @@
-from collections.abc import Generator
-from typing import Annotated
+﻿from collections.abc import Generator
 
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 
+from app.integrations.billers.gateway import BillerGatewayAdapter
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
@@ -21,7 +21,7 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
-def build_payment_service(db: Annotated[Session, Depends(get_db)]) -> PaymentService:
+def build_payment_service(db: Session = Depends(get_db)) -> PaymentService:  # noqa: B008
     """
     Composition root for PaymentService.
     TODO(team-integration): Replace None placeholders with concrete adapters:
@@ -36,7 +36,7 @@ def build_payment_service(db: Annotated[Session, Depends(get_db)]) -> PaymentSer
         db=db,
         clock=SystemClock(),
         wallet_port=None,   # type: ignore[arg-type]
-        biller_port=None,   # type: ignore[arg-type]
+        biller_port=BillerGatewayAdapter(),
         catalog_port=None,  # type: ignore[arg-type]
         fee_port=None,      # type: ignore[arg-type]
         fraud_port=None,    # type: ignore[arg-type]
