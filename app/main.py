@@ -4,13 +4,13 @@ from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 
 from app.integrations.billers.gateway import BillerGatewayAdapter
+from app.modules.biller_catalog.service import CatalogService
+from app.modules.fees.service import FeeService
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
 from app.shared.clock import SystemClock
 from app.shared.database import SessionLocal
-from app.modules.biller_catalog.service import CatalogService
-from app.modules.fees.service import FeeService
 
 app = FastAPI(title="PayLink API", version="1.0.0")
 

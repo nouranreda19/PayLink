@@ -2,9 +2,9 @@ from logging.config import fileConfig
 
 from alembic import context
 
-import app.modules.accounts_wallet.models  # noqa: F401
-import app.modules.biller_catalog.models  # noqa: F401
-import app.modules.payments.models  # noqa: F401
+import app.modules.accounts_wallet.models
+import app.modules.biller_catalog.models
+import app.modules.payments.models
 import app.shared.config  # noqa: F401
 from app.shared.database import Base, engine
 
