@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import JSON, Boolean, Column, ForeignKey, Numeric, String
+from sqlalchemy import JSON, Boolean, Column, Date, ForeignKey, Numeric, String
 from sqlalchemy.orm import relationship
 
 from app.shared.database import Base
@@ -38,3 +38,45 @@ class BillerService(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     biller = relationship("Biller", back_populates="services")
+
+class FeeTier(Base):
+    __tablename__ = "fee_tiers"
+
+    id = Column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4())
+    )
+
+    biller_id = Column(
+        String(36),
+        ForeignKey("billers.id"),
+        nullable=False
+    )
+
+    min_amount = Column(Numeric(19, 2), nullable=False)
+    max_amount = Column(Numeric(19, 2), nullable=True)
+    fee_amount = Column(Numeric(19, 2), nullable=False)
+
+
+class Promotion(Base):
+    __tablename__ = "promotions"
+
+    id = Column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4())
+    )
+
+    biller_id = Column(
+        String(36),
+        ForeignKey("billers.id"),
+        nullable=False
+    )
+
+    name = Column(String(100), nullable=False)
+
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+
+    is_active = Column(Boolean, default=True, nullable=False)
