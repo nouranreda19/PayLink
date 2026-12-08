@@ -8,10 +8,7 @@ from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
 from app.shared.clock import SystemClock
-from app.shared.database import Base, SessionLocal, engine
-
-# Ensure payment tables exist when running locally
-Base.metadata.create_all(bind=engine)
+from app.shared.database import SessionLocal
 
 app = FastAPI(title="PayLink API", version="1.0.0")
 
