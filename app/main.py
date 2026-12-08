@@ -6,12 +6,6 @@ from app.integrations.billers.gateway import BillerGatewayAdapter
 from app.modules.accounts_wallet.api.router import router as wallets_router
 from app.modules.accounts_wallet.domain import models as wallet_models  # noqa: F401
 from app.modules.accounts_wallet.service.wallet_service import WalletService
-from collections.abc import Generator
-from typing import Annotated
-
-from fastapi import Depends, FastAPI
-from sqlalchemy.orm import Session
-
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
