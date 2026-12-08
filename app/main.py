@@ -9,6 +9,8 @@ from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
 from app.shared.clock import SystemClock
 from app.shared.database import SessionLocal
+from app.modules.biller_catalog.service import CatalogService
+from app.modules.fees.service import FeeService
 
 app = FastAPI(title="PayLink API", version="1.0.0")
 
@@ -37,9 +39,8 @@ def build_payment_service(db: Session = Depends(get_db)) -> PaymentService:  # n
         clock=SystemClock(),
         wallet_port=None,   # type: ignore[arg-type]
         biller_port=BillerGatewayAdapter(),
-        catalog_port=None,  # type: ignore[arg-type]
-        fee_port=None,      # type: ignore[arg-type]
-        fraud_port=None,    # type: ignore[arg-type]
+        catalog_port=CatalogService(db),
+        fee_port=FeeService(db),
         audit_service=None,
     )
 
