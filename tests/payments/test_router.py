@@ -151,7 +151,7 @@ def test_http_inquire_pay_idempotency_and_lookup(api_client):
 
 
 def test_http_callback_and_due_tasks_sweep(api_client):
-    client, biller, wallet, _clock = api_client
+    client, biller, _wallet, _clock = api_client
     biller.next_inquiry_amount = Decimal("40.00")
     biller.next_pay_status = BillerPayStatus.ACCEPTED
 
