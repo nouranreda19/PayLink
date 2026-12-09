@@ -24,11 +24,7 @@ class CatalogService(CatalogPort):
     # ==================== Billers ====================
 
     def create_biller(self, data: BillerCreate) -> Biller:
-        existing = (
-            self.db.query(Biller)
-            .filter(Biller.code == data.code)
-            .first()
-        )
+        existing = self.db.query(Biller).filter(Biller.code == data.code).first()
 
         if existing is not None:
             raise ValueError("Biller code already exists")
@@ -163,9 +159,7 @@ class CatalogService(CatalogPort):
         )
 
         if active_only:
-            query = query.filter(
-                BillerService.is_active.is_(True)
-            )
+            query = query.filter(BillerService.is_active.is_(True))
 
         return query.order_by(BillerService.name).all()
 
@@ -228,37 +222,27 @@ class CatalogService(CatalogPort):
         service_id: UUID,
         input_fields: dict[str, Any],
     ) -> BillerServiceInfo:
+
         biller = self.db.get(Biller, str(biller_id))
 
         if biller is None or not biller.is_active:
-            raise CatalogValidationError(
-                "Biller is not available"
-            )
+            raise CatalogValidationError("Biller is not available")
 
         service = self.db.get(BillerService, str(service_id))
 
-        if (
-            service is None
-            or not service.is_active
-            or service.biller_id != biller.id
-        ):
-            raise CatalogValidationError(
-                "Service is not available"
-            )
+        if service is None or not service.is_active or service.biller_id != biller.id:
+            raise CatalogValidationError("Service is not available")
 
-        required_fields = service.required_fields_schema.get(
-            "required", []
-        )
+        required_fields = service.required_fields_schema.get("required", [])
 
         for field in required_fields:
             value = input_fields.get(field)
 
-            if value is None or (
-                isinstance(value, str) and not value.strip()
-            ):
-                raise CatalogValidationError(
-                    f"Missing required field: {field}"
-                )
+            if value is None or (isinstance(value, str) and not value.strip()):
+                raise CatalogValidationError(f"Missing required field: {field}")
+
+            if not isinstance(value, str):
+                raise CatalogValidationError(f"Invalid value for field: {field}")
 
         return BillerServiceInfo(
             biller_id=UUID(biller.id),

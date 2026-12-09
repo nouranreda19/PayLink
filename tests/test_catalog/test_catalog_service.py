@@ -2,6 +2,7 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -49,9 +50,7 @@ def service(catalog, biller):
         BillerServiceCreate(
             code="ELECTRICITY",
             name="Electricity",
-            required_fields_schema={
-                "required": ["meter_number"]
-            },
+            required_fields_schema={"required": ["meter_number"]},
         ),
     )
 
@@ -137,9 +136,7 @@ def test_list_services(catalog, biller, service):
 def test_update_service(catalog, service):
     updated = catalog.update_service(
         UUID(service.id),
-        BillerServiceUpdate(
-            name="Updated Electricity"
-        ),
+        BillerServiceUpdate(name="Updated Electricity"),
     )
 
     assert updated.name == "Updated Electricity"
@@ -225,3 +222,32 @@ def test_payment_to_disabled_service(catalog, biller, service):
             UUID(service.id),
             {"meter_number": "123456"},
         )
+
+
+@pytest.mark.parametrize("invalid_value", [[], {}, 123456, True])
+def test_invalid_required_field(catalog, biller, service, invalid_value):
+    with pytest.raises(
+        CatalogValidationError,
+        match="Invalid value for field: meter_number",
+    ):
+        catalog.validate_and_get_service(
+            UUID(biller.id),
+            UUID(service.id),
+            {"meter_number": invalid_value},
+        )
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"fixed_fee": Decimal("-1.00")},
+        {"percentage_rate": Decimal("-0.01")},
+        {"percentage_rate": Decimal("1.01")},
+        {"min_fee": Decimal("-1.00")},
+        {"commission_rate": Decimal("-0.10")},
+        {"commission_rate": Decimal("1.10")},
+    ],
+)
+def test_invalid_fee_settings(settings):
+    with pytest.raises(ValidationError):
+        BillerUpdate(**settings)
