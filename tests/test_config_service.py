@@ -88,3 +88,41 @@ def test_invalid_limits(service):
             basic_daily_limit=Decimal("5000.00"),
             verified_daily_limit=Decimal("30000.00"),
         )
+
+
+def test_update_velocity_settings(service):
+    service.initialize_config(24)
+
+    service.update_velocity_settings(
+        max_payments=8,
+        window_seconds=120,
+        block_minutes=15,
+    )
+
+    config = service.get_config()
+
+    assert config.velocity_max_payments == 8
+    assert config.velocity_window_seconds == 120
+    assert config.velocity_block_minutes == 15
+
+
+@pytest.mark.parametrize(
+    "max_payments, window_seconds, block_minutes",
+    [
+        (0, 60, 10),
+        (5, 0, 10),
+        (5, 60, 0),
+        (-1, 60, 10),
+    ],
+)
+def test_invalid_velocity_settings(
+    service, max_payments, window_seconds, block_minutes
+):
+    service.initialize_config(24)
+
+    with pytest.raises(ValueError):
+        service.update_velocity_settings(
+            max_payments,
+            window_seconds,
+            block_minutes,
+        )

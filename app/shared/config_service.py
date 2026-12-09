@@ -18,9 +18,7 @@ class ConfigService:
 
         return config
 
-    def initialize_config(
-        self, idempotency_retention_hours: int
-    ) -> SystemConfig:
+    def initialize_config(self, idempotency_retention_hours: int) -> SystemConfig:
         config = self.db.query(SystemConfig).one_or_none()
 
         if config is not None:
@@ -59,7 +57,7 @@ class ConfigService:
         if not (
             0 < min_single_payment <= max_single_payment
             and 0 < basic_daily_limit <= verified_daily_limit
-):
+        ):
             raise ValueError("Invalid payment limits")
 
         config = self.get_config()
@@ -68,6 +66,27 @@ class ConfigService:
         config.max_single_payment = max_single_payment
         config.basic_daily_limit = basic_daily_limit
         config.verified_daily_limit = verified_daily_limit
+        config.updated_at = datetime.now(UTC)
+
+        self.db.commit()
+        self.db.refresh(config)
+
+        return config
+
+    def update_velocity_settings(
+        self,
+        max_payments: int,
+        window_seconds: int,
+        block_minutes: int,
+    ) -> SystemConfig:
+        if min(max_payments, window_seconds, block_minutes) <= 0:
+            raise ValueError("Invalid velocity settings")
+
+        config = self.get_config()
+
+        config.velocity_max_payments = max_payments
+        config.velocity_window_seconds = window_seconds
+        config.velocity_block_minutes = block_minutes
         config.updated_at = datetime.now(UTC)
 
         self.db.commit()

@@ -1,4 +1,4 @@
-﻿from collections.abc import Generator
+from collections.abc import Generator
 
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
@@ -28,19 +28,17 @@ def build_payment_service(db: Session = Depends(get_db)) -> PaymentService:  # n
     Composition root for PaymentService.
     TODO(team-integration): Replace None placeholders with concrete adapters:
       - wallet_port: WalletAdapter(db)
-      - biller_port: BillerGatewayAdapter()
-      - catalog_port: CatalogAdapter(db)
-      - fee_port: FeeAdapter(db)
       - fraud_port: FraudAdapter(db)
       - audit_service: AuditServiceAdapter(db)
     """
     return PaymentService(
         db=db,
         clock=SystemClock(),
-        wallet_port=None,   # type: ignore[arg-type]
+        wallet_port=None,  # type: ignore[arg-type]
         biller_port=BillerGatewayAdapter(),
         catalog_port=CatalogService(db),
         fee_port=FeeService(db),
+        fraud_port=None,  # type: ignore[arg-type]
         audit_service=None,
     )
 
