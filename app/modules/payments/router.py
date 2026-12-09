@@ -17,7 +17,6 @@ from app.modules.payments.schemas import (
 from app.modules.payments.service import (
     AmountMismatchError,
     IdempotencyConflictError,
-    InquiryNotFoundError,
     PaymentNotFoundError,
     PaymentService,
 )
@@ -74,8 +73,6 @@ def pay_bill(
         return service.pay_bill(idempotency_key=idempotency_key, req=req)
     except IdempotencyConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    except InquiryNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except (CatalogValidationError, AmountMismatchError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except WalletNotFoundError as exc:
@@ -95,19 +92,19 @@ def handle_biller_callback(
             service=service,
             payment_ref=payload.payment_ref,
             status=payload.status,
-            biller_ref=payload.biller_ref,
+            external_ref=payload.biller_ref or "",
+            payload_json=payload.model_dump(mode="json"),
             reason=payload.reason,
         ).execute()
         detail = service.get_payment_detail(payload.payment_ref)
         return PaymentResponse(
             reference=detail.reference,
-            status=detail.status,
+            state=detail.state,
             bill_amount=detail.bill_amount,
-            fee_amount=detail.fee_amount,
+            service_fee=detail.service_fee,
             total_amount=detail.total_amount,
-            commission_amount=detail.commission_amount,
+            agent_commission=detail.agent_commission,
             failure_reason=detail.failure_reason,
-            biller_ref=detail.biller_ref,
             created_at=detail.created_at,
         )
     except PaymentNotFoundError as exc:

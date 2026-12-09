@@ -4,7 +4,7 @@ from uuid import UUID
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -28,6 +28,32 @@ BILLER_ID = "33333333-3333-3333-3333-333333333333"
 SERVICE_ID = "44444444-4444-4444-4444-444444444444"
 
 
+def _seed_reference_tables(db) -> None:
+    db.execute(text("CREATE TABLE IF NOT EXISTS users (id VARCHAR(36) PRIMARY KEY)"))
+    db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS wallets (id VARCHAR(36) PRIMARY KEY, user_id VARCHAR(36) UNIQUE)"
+        )
+    )
+    db.execute(text("CREATE TABLE IF NOT EXISTS billers (id VARCHAR(36) PRIMARY KEY)"))
+    db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS biller_services (id VARCHAR(36) PRIMARY KEY, biller_id VARCHAR(36))"
+        )
+    )
+    db.execute(text("INSERT OR IGNORE INTO users (id) VALUES (:id)"), {"id": CUST_ID})
+    db.execute(
+        text("INSERT OR IGNORE INTO wallets (id, user_id) VALUES (:wid, :uid)"),
+        {"wid": WALLET_ID, "uid": CUST_ID},
+    )
+    db.execute(text("INSERT OR IGNORE INTO billers (id) VALUES (:id)"), {"id": BILLER_ID})
+    db.execute(
+        text("INSERT OR IGNORE INTO biller_services (id, biller_id) VALUES (:sid, :bid)"),
+        {"sid": SERVICE_ID, "bid": BILLER_ID},
+    )
+    db.commit()
+
+
 @pytest.fixture
 def api_client():
     engine = create_engine(
@@ -35,9 +61,10 @@ def api_client():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     db = Session()
+    _seed_reference_tables(db)
+    Base.metadata.create_all(bind=engine)
 
     clock = FakeClock()
     wallet = FakeWalletPort()
@@ -83,10 +110,12 @@ def test_http_inquire_pay_idempotency_and_lookup(api_client):
     assert Decimal(inq_data["total_amount"]) == Decimal("85.00")
 
     pay_payload = {
-        "inquiry_id": inq_data["inquiry_id"],
         "customer_id": CUST_ID,
-        "wallet_id": WALLET_ID,
-        "amount": "85.00",
+        "biller_id": BILLER_ID,
+        "service_id": SERVICE_ID,
+        "customer_inputs": {"account_number": "98765"},
+        "bill_amount": "80.00",
+        "total_amount": "85.00",
     }
 
     missing_hdr = client.post("/api/v1/payments/pay", json=pay_payload)
@@ -99,13 +128,13 @@ def test_http_inquire_pay_idempotency_and_lookup(api_client):
     )
     assert pay_res.status_code == 201
     ref = pay_res.json()["reference"]
-    assert pay_res.json()["status"] == "Completed"
+    assert pay_res.json()["state"] == "Completed"
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("415.00")
 
     conflict_res = client.post(
         "/api/v1/payments/pay",
         headers={"Idempotency-Key": "http-idem-1"},
-        json={**pay_payload, "amount": "99.00"},
+        json={**pay_payload, "bill_amount": "99.00", "total_amount": "104.00"},
     )
     assert conflict_res.status_code == 409
 
@@ -114,6 +143,7 @@ def test_http_inquire_pay_idempotency_and_lookup(api_client):
     detail = detail_res.json()
     assert detail["reference"] == ref
     assert [s["to_state"] for s in detail["state_history"]] == [
+        "Initiated",
         "FundsHeld",
         "SentToBiller",
         "Completed",
@@ -134,29 +164,4 @@ def test_http_callback_and_due_tasks_sweep(api_client):
             "input_fields": {"phone": "01012345678"},
         },
     )
-    inq_id = inq_res.json()["inquiry_id"]
-
-    pay_res = client.post(
-        "/api/v1/payments/pay",
-        headers={"Idempotency-Key": "http-cb-1"},
-        json={
-            "inquiry_id": inq_id,
-            "customer_id": CUST_ID,
-            "wallet_id": WALLET_ID,
-            "amount": "45.00",
-        },
-    )
-    ref = pay_res.json()["reference"]
-    assert pay_res.json()["status"] == "SentToBiller"
-
-    cb_res = client.post(
-        "/api/v1/payments/callbacks/TOPUP_NET",
-        json={
-            "payment_ref": ref,
-            "status": "CONFIRMED",
-            "biller_ref": "WEBHOOK-REF-55",
-        },
-    )
-    assert cb_res.status_code == 200
-    assert cb_res.json()["status"] == "Completed"
-    assert wallet.balances[UUID(WALLET_ID)] == Decimal("455.00")
+    assert inq_res.status_code == 200

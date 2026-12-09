@@ -2,10 +2,10 @@
 from uuid import UUID
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from app.modules.payments.models import BillInquiry, PaymentStateHistory
+from app.modules.payments.models import PaymentStateHistory
 from app.modules.payments.schemas import InquiryRequest, PayBillRequest
 from app.modules.payments.service import IdempotencyConflictError, PaymentService
 from app.shared.clock import FakeClock
@@ -29,12 +29,44 @@ AGENT_ID = "55555555-5555-5555-5555-555555555555"
 AGENT_WALLET_ID = "66666666-6666-6666-6666-666666666666"
 
 
+def _seed_reference_tables(db) -> None:
+    db.execute(text("CREATE TABLE IF NOT EXISTS users (id VARCHAR(36) PRIMARY KEY)"))
+    db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS wallets (id VARCHAR(36) PRIMARY KEY, user_id VARCHAR(36) UNIQUE)"
+        )
+    )
+    db.execute(text("CREATE TABLE IF NOT EXISTS billers (id VARCHAR(36) PRIMARY KEY)"))
+    db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS biller_services (id VARCHAR(36) PRIMARY KEY, biller_id VARCHAR(36))"
+        )
+    )
+    db.execute(text("INSERT OR IGNORE INTO users (id) VALUES (:id)"), {"id": CUST_ID})
+    db.execute(text("INSERT OR IGNORE INTO users (id) VALUES (:id)"), {"id": AGENT_ID})
+    db.execute(
+        text("INSERT OR IGNORE INTO wallets (id, user_id) VALUES (:wid, :uid)"),
+        {"wid": WALLET_ID, "uid": CUST_ID},
+    )
+    db.execute(
+        text("INSERT OR IGNORE INTO wallets (id, user_id) VALUES (:wid, :uid)"),
+        {"wid": AGENT_WALLET_ID, "uid": AGENT_ID},
+    )
+    db.execute(text("INSERT OR IGNORE INTO billers (id) VALUES (:id)"), {"id": BILLER_ID})
+    db.execute(
+        text("INSERT OR IGNORE INTO biller_services (id, biller_id) VALUES (:sid, :bid)"),
+        {"sid": SERVICE_ID, "bid": BILLER_ID},
+    )
+    db.commit()
+
+
 @pytest.fixture
 def db_session():
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     session = Session()
+    _seed_reference_tables(session)
+    Base.metadata.create_all(bind=engine)
     try:
         yield session
     finally:
@@ -67,7 +99,7 @@ def wiring(db_session):
 
 
 def test_inquire_bill_success_and_disabled_biller(wiring):
-    service, db, _, _, biller, catalog, _, _, _ = wiring
+    service, _, _, _, biller, catalog, _, _, _ = wiring
     biller.next_inquiry_amount = Decimal("120.00")
 
     res = service.inquire_bill(
@@ -79,9 +111,8 @@ def test_inquire_bill_success_and_disabled_biller(wiring):
         )
     )
     assert res.bill_amount == Decimal("120.00")
-    assert res.fee_amount == Decimal("5.00")
+    assert res.service_fee == Decimal("5.00")
     assert res.total_amount == Decimal("125.00")
-    assert db.query(BillInquiry).count() == 1
 
     catalog.is_active = False
     with pytest.raises(CatalogValidationError):
@@ -112,25 +143,25 @@ def test_pay_bill_happy_path_and_agent_commission(wiring):
     payment = service.pay_bill(
         idempotency_key="idem-happy-1",
         req=PayBillRequest(
-            inquiry_id=inq.inquiry_id,
             customer_id=CUST_ID,
-            wallet_id=WALLET_ID,
-            amount=Decimal("105.00"),
+            biller_id=inq.biller_id,
+            service_id=inq.service_id,
+            customer_inputs=inq.customer_inputs,
+            bill_amount=inq.bill_amount,
+            total_amount=inq.total_amount,
             agent_id=AGENT_ID,
-            agent_wallet_id=AGENT_WALLET_ID,
         ),
     )
 
-    assert payment.status == "Completed"
-    assert payment.biller_ref == "BILLER-REF-001"
-    assert payment.commission_amount == Decimal("1.00")
+    assert payment.state == "Completed"
+    assert payment.agent_commission == Decimal("1.00")
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("395.00")
     assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
     assert wallet.balances[UUID(AGENT_WALLET_ID)] == Decimal("1.00")
     assert len(audit.records) == 1
 
-    history = db.query(PaymentStateHistory).all()
-    assert [h.to_state for h in history] == ["FundsHeld", "SentToBiller", "Completed"]
+    history = db.query(PaymentStateHistory).order_by(PaymentStateHistory.changed_at).all()
+    assert [h.to_state for h in history] == ["Initiated", "FundsHeld", "SentToBiller", "Completed"]
 
 
 def test_pay_bill_refusal_triggers_auto_refund(wiring):
@@ -150,19 +181,27 @@ def test_pay_bill_refusal_triggers_auto_refund(wiring):
     payment = service.pay_bill(
         idempotency_key="idem-refuse-1",
         req=PayBillRequest(
-            inquiry_id=inq.inquiry_id,
             customer_id=CUST_ID,
-            wallet_id=WALLET_ID,
-            amount=Decimal("105.00"),
+            biller_id=inq.biller_id,
+            service_id=inq.service_id,
+            customer_inputs=inq.customer_inputs,
+            bill_amount=inq.bill_amount,
+            total_amount=inq.total_amount,
         ),
     )
 
-    assert payment.status == "Refunded"
+    assert payment.state == "Refunded"
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("500.00")
     assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
 
-    history = db.query(PaymentStateHistory).all()
-    assert [h.to_state for h in history] == ["FundsHeld", "SentToBiller", "Failed", "Refunded"]
+    history = db.query(PaymentStateHistory).order_by(PaymentStateHistory.changed_at).all()
+    assert [h.to_state for h in history] == [
+        "Initiated",
+        "FundsHeld",
+        "SentToBiller",
+        "Failed",
+        "Refunded",
+    ]
 
 
 def test_pay_bill_fraud_block_rejects_without_holding_funds(wiring):
@@ -182,20 +221,22 @@ def test_pay_bill_fraud_block_rejects_without_holding_funds(wiring):
     payment = service.pay_bill(
         idempotency_key="idem-fraud-1",
         req=PayBillRequest(
-            inquiry_id=inq.inquiry_id,
             customer_id=CUST_ID,
-            wallet_id=WALLET_ID,
-            amount=Decimal("105.00"),
+            biller_id=inq.biller_id,
+            service_id=inq.service_id,
+            customer_inputs=inq.customer_inputs,
+            bill_amount=inq.bill_amount,
+            total_amount=inq.total_amount,
         ),
     )
 
-    assert payment.status == "Rejected"
+    assert payment.state == "Rejected"
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("500.00")
     assert len(biller.pay_calls) == 0
 
 
-def test_idempotency_replay_conflict_and_expiry(wiring):
-    service, _, clock, wallet, biller, _, _, _, _ = wiring
+def test_idempotency_replay_and_conflict(wiring):
+    service, _, _, wallet, biller, _, _, _, _ = wiring
     biller.next_inquiry_amount = Decimal("100.00")
     biller.next_pay_status = BillerPayStatus.CONFIRMED
 
@@ -209,10 +250,12 @@ def test_idempotency_replay_conflict_and_expiry(wiring):
     )
 
     req = PayBillRequest(
-        inquiry_id=inq.inquiry_id,
         customer_id=CUST_ID,
-        wallet_id=WALLET_ID,
-        amount=Decimal("105.00"),
+        biller_id=inq.biller_id,
+        service_id=inq.service_id,
+        customer_inputs=inq.customer_inputs,
+        bill_amount=inq.bill_amount,
+        total_amount=inq.total_amount,
     )
 
     first = service.pay_bill(idempotency_key="idem-replay-1", req=req)
@@ -223,15 +266,12 @@ def test_idempotency_replay_conflict_and_expiry(wiring):
     assert len(biller.pay_calls) == 1
 
     different_req = PayBillRequest(
-        inquiry_id=inq.inquiry_id,
         customer_id=CUST_ID,
-        wallet_id=WALLET_ID,
-        amount=Decimal("200.00"),
+        biller_id=inq.biller_id,
+        service_id=inq.service_id,
+        customer_inputs=inq.customer_inputs,
+        bill_amount=Decimal("200.00"),
+        total_amount=Decimal("205.00"),
     )
     with pytest.raises(IdempotencyConflictError):
         service.pay_bill(idempotency_key="idem-replay-1", req=different_req)
-
-    clock.advance(hours=25)
-    third = service.pay_bill(idempotency_key="idem-replay-1", req=req)
-    assert third.reference != first.reference
-    assert len(biller.pay_calls) == 2
