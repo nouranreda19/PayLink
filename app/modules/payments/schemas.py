@@ -13,43 +13,48 @@ class InquiryRequest(BaseModel):
 
 
 class InquiryResponse(BaseModel):
-    inquiry_id: str
+    biller_id: str
+    service_id: str
+    customer_inputs: dict[str, Any]
     bill_amount: Decimal
-    fee_amount: Decimal
+    service_fee: Decimal
     total_amount: Decimal
 
 
 class PayBillRequest(BaseModel):
-    inquiry_id: str
     customer_id: str
-    wallet_id: str
-    amount: Decimal
+    biller_id: str
+    service_id: str
+    customer_inputs: dict[str, Any]
+    bill_amount: Decimal
+    total_amount: Decimal
     agent_id: str | None = None
-    agent_wallet_id: str | None = None
 
 
 class StateHistoryItem(BaseModel):
-    from_state: str
+    from_state: str | None
     to_state: str
     reason: str
-    created_at: datetime
+    triggered_by: str
+    changed_at: datetime
 
 
 class PaymentResponse(BaseModel):
     reference: str
-    status: str
+    state: str
     bill_amount: Decimal
-    fee_amount: Decimal
+    service_fee: Decimal
     total_amount: Decimal
-    commission_amount: Decimal
+    agent_commission: Decimal
     failure_reason: str | None = None
-    biller_ref: str | None = None
     created_at: datetime
 
 
 class SupportPaymentDetailResponse(PaymentResponse):
     customer_id: str
     agent_id: str | None
-    biller_code: str
+    biller_id: str
+    service_id: str
     retry_count: int
+    unknown_since: datetime | None = None
     state_history: list[StateHistoryItem]
