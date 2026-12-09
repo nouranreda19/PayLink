@@ -4,6 +4,8 @@ from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 
 from app.integrations.billers.gateway import BillerGatewayAdapter
+from app.modules.biller_catalog.service import CatalogService
+from app.modules.fees.service import FeeService
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
@@ -37,9 +39,8 @@ def build_payment_service(db: Session = Depends(get_db)) -> PaymentService:  # n
         clock=SystemClock(),
         wallet_port=None,   # type: ignore[arg-type]
         biller_port=BillerGatewayAdapter(),
-        catalog_port=None,  # type: ignore[arg-type]
-        fee_port=None,      # type: ignore[arg-type]
-        fraud_port=None,    # type: ignore[arg-type]
+        catalog_port=CatalogService(db),
+        fee_port=FeeService(db),
         audit_service=None,
     )
 

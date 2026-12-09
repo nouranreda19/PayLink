@@ -26,7 +26,8 @@ class PercentageFeeStrategy(FeeStrategy):
         fee = max(fee, self.min_fee)
 
         return fee.quantize(
-            Decimal("0.01"), rounding=ROUND_CEILING
+            Decimal("0.01"),
+            rounding=ROUND_CEILING,
         )
 
 
@@ -37,12 +38,28 @@ class TieredFeeStrategy(FeeStrategy):
         lower_fee: Decimal,
         upper_fee: Decimal,
     ):
-        self.threshold = threshold
-        self.lower_fee = lower_fee
-        self.upper_fee = upper_fee
+        self.tiers = [
+            (Decimal("0.00"), threshold, lower_fee),
+            (threshold + Decimal("0.01"), None, upper_fee),
+        ]
+
+    @classmethod
+    def from_tiers(cls, tiers):
+        strategy = cls(
+            Decimal("0.00"),
+            Decimal("0.00"),
+            Decimal("0.00"),
+        )
+        strategy.tiers = tiers
+
+        return strategy
 
     def calculate(self, bill_amount: Decimal) -> Decimal:
-        if bill_amount <= self.threshold:
-            return self.lower_fee
+        for min_amount, max_amount, fee_amount in self.tiers:
+            if bill_amount >= min_amount and (
+                max_amount is None
+                or bill_amount <= max_amount
+            ):
+                return fee_amount
 
-        return self.upper_fee
+        raise ValueError("No matching fee tier")
