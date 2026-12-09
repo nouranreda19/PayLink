@@ -2,7 +2,7 @@
 from uuid import UUID
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.modules.payments.commands import (
@@ -10,7 +10,7 @@ from app.modules.payments.commands import (
     HandleBillerCallbackCommand,
     RetryUnknownPaymentCommand,
 )
-from app.modules.payments.models import Payment
+from app.modules.payments.models import BillerCallback, Payment
 from app.modules.payments.schemas import InquiryRequest, PayBillRequest
 from app.modules.payments.service import PaymentService
 from app.shared.clock import FakeClock
@@ -31,11 +31,39 @@ BILLER_ID = "33333333-3333-3333-3333-333333333333"
 SERVICE_ID = "44444444-4444-4444-4444-444444444444"
 
 
+def _seed_reference_tables(db) -> None:
+    db.execute(text("CREATE TABLE IF NOT EXISTS users (id VARCHAR(36) PRIMARY KEY)"))
+    db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS wallets (id VARCHAR(36) PRIMARY KEY, user_id VARCHAR(36) UNIQUE)"
+        )
+    )
+    db.execute(text("CREATE TABLE IF NOT EXISTS billers (id VARCHAR(36) PRIMARY KEY)"))
+    db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS biller_services (id VARCHAR(36) PRIMARY KEY, biller_id VARCHAR(36))"
+        )
+    )
+    db.execute(text("INSERT OR IGNORE INTO users (id) VALUES (:id)"), {"id": CUST_ID})
+    db.execute(
+        text("INSERT OR IGNORE INTO wallets (id, user_id) VALUES (:wid, :uid)"),
+        {"wid": WALLET_ID, "uid": CUST_ID},
+    )
+    db.execute(text("INSERT OR IGNORE INTO billers (id) VALUES (:id)"), {"id": BILLER_ID})
+    db.execute(
+        text("INSERT OR IGNORE INTO biller_services (id, biller_id) VALUES (:sid, :bid)"),
+        {"sid": SERVICE_ID, "bid": BILLER_ID},
+    )
+    db.commit()
+
+
 @pytest.fixture
 def env():
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
     db = sessionmaker(bind=engine)()
+    _seed_reference_tables(db)
+    Base.metadata.create_all(bind=engine)
+
     clock = FakeClock()
     wallet = FakeWalletPort()
     wallet.balances[UUID(WALLET_ID)] = Decimal("500.00")
@@ -68,13 +96,15 @@ def _create_timeout_payment(service: PaymentService, biller: FakeBillerPort, key
     res = service.pay_bill(
         idempotency_key=key,
         req=PayBillRequest(
-            inquiry_id=inq.inquiry_id,
             customer_id=CUST_ID,
-            wallet_id=WALLET_ID,
-            amount=Decimal("105.00"),
+            biller_id=inq.biller_id,
+            service_id=inq.service_id,
+            customer_inputs=inq.customer_inputs,
+            bill_amount=inq.bill_amount,
+            total_amount=inq.total_amount,
         ),
     )
-    assert res.status == "Unknown"
+    assert res.state == "Unknown"
     return res.reference
 
 
@@ -82,47 +112,45 @@ def test_retry_unknown_payment_backoff_and_eventual_confirmation(env):
     service, db, clock, wallet, biller = env
     ref = _create_timeout_payment(service, biller, "idem-retry-1")
 
-    # Attempt 1 at +2m: still TIMEOUT -> retry_count=1, next_retry_at=+4m
-    clock.advance(minutes=2)
+    # Attempt 1 at +1m: still TIMEOUT -> retry_count=1
+    clock.advance(minutes=1)
     biller.next_query_status = BillerPayStatus.TIMEOUT
     RetryUnknownPaymentCommand(service, ref).execute()
 
     payment = db.query(Payment).filter(Payment.reference == ref).one()
-    assert payment.status == "Unknown"
+    assert payment.state == "Unknown"
     assert payment.retry_count == 1
 
-    # Attempt 2 at +4m: CONFIRMED -> Completed & funds captured
+    # Attempt 2 at +5m: CONFIRMED -> Completed & funds captured
     clock.advance(minutes=4)
     biller.next_query_status = BillerPayStatus.CONFIRMED
-    biller.next_biller_ref = "BILLER-RECOVERED-99"
     RetryUnknownPaymentCommand(service, ref).execute()
 
     db.refresh(payment)
-    assert payment.status == "Completed"
-    assert payment.biller_ref == "BILLER-RECOVERED-99"
+    assert payment.state == "Completed"
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("395.00")
     assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
 
 
-def test_retry_exhaustion_auto_refunds_customer(env):
+def test_retry_exhaustion_leaves_unknown_for_reconciliation(env):
     service, db, clock, wallet, biller = env
     ref = _create_timeout_payment(service, biller, "idem-exhaust-1")
     biller.next_query_status = BillerPayStatus.TIMEOUT
 
-    for delay in (2, 4, 8):
-        clock.advance(minutes=delay)
+    for minute_mark in (1, 5, 15):
+        clock.advance(minutes=minute_mark)
         RetryUnknownPaymentCommand(service, ref).execute()
 
     payment = db.query(Payment).filter(Payment.reference == ref).one()
-    assert payment.status == "Refunded"
+    assert payment.state == "Unknown"
     assert payment.retry_count == 3
-    assert wallet.balances[UUID(WALLET_ID)] == Decimal("500.00")
+    assert wallet.held[UUID(WALLET_ID)] == Decimal("105.00")
 
 
 def test_callback_and_deadline_expiry(env):
     service, db, clock, wallet, biller = env
 
-    # 1. Async ACCEPTED payment resolved via late callback
+    # 1. Async ACCEPTED payment resolved via late callback + duplicate ignored
     biller.next_inquiry_amount = Decimal("50.00")
     biller.next_pay_status = BillerPayStatus.ACCEPTED
     inq1 = service.inquire_bill(
@@ -136,30 +164,55 @@ def test_callback_and_deadline_expiry(env):
     p1 = service.pay_bill(
         idempotency_key="idem-cb-1",
         req=PayBillRequest(
-            inquiry_id=inq1.inquiry_id,
             customer_id=CUST_ID,
-            wallet_id=WALLET_ID,
-            amount=Decimal("55.00"),
+            biller_id=inq1.biller_id,
+            service_id=inq1.service_id,
+            customer_inputs=inq1.customer_inputs,
+            bill_amount=inq1.bill_amount,
+            total_amount=inq1.total_amount,
         ),
     )
-    assert p1.status == "SentToBiller"
+    assert p1.state == "SentToBiller"
 
     HandleBillerCallbackCommand(
         service=service,
         payment_ref=p1.reference,
         status=BillerPayStatus.CONFIRMED,
-        biller_ref="TOPUP-CB-77",
+        external_ref="TOPUP-CB-77",
+        payload_json={"status": "CONFIRMED"},
+    ).execute()
+
+    HandleBillerCallbackCommand(
+        service=service,
+        payment_ref=p1.reference,
+        status=BillerPayStatus.CONFIRMED,
+        external_ref="TOPUP-CB-77",
+        payload_json={"status": "CONFIRMED"},
     ).execute()
 
     rec1 = db.query(Payment).filter(Payment.reference == p1.reference).one()
-    assert rec1.status == "Completed"
-    assert rec1.biller_ref == "TOPUP-CB-77"
+    assert rec1.state == "Completed"
+    callbacks = db.query(BillerCallback).filter(BillerCallback.payment_id == rec1.id).all()
+    assert len(callbacks) == 2
+    assert callbacks[0].is_duplicate is False
+    assert callbacks[1].is_duplicate is True
 
-    # 2. Second Unknown payment expires past 15m callback deadline -> auto-refunded
-    ref2 = _create_timeout_payment(service, biller, "idem-exp-1")
+    # 2. Second SentToBiller payment expires past 15m callback deadline -> auto-refunded
+    biller.next_pay_status = BillerPayStatus.ACCEPTED
+    p2 = service.pay_bill(
+        idempotency_key="idem-exp-1",
+        req=PayBillRequest(
+            customer_id=CUST_ID,
+            biller_id=BILLER_ID,
+            service_id=SERVICE_ID,
+            customer_inputs={"phone": "01000000000"},
+            bill_amount=Decimal("50.00"),
+            total_amount=Decimal("55.00"),
+        ),
+    )
     clock.advance(minutes=16)
-    ExpireCallbackDeadlineCommand(service, ref2).execute()
+    ExpireCallbackDeadlineCommand(service, p2.reference).execute()
 
-    rec2 = db.query(Payment).filter(Payment.reference == ref2).one()
-    assert rec2.status == "Refunded"
+    rec2 = db.query(Payment).filter(Payment.reference == p2.reference).one()
+    assert rec2.state == "Refunded"
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("445.00")
