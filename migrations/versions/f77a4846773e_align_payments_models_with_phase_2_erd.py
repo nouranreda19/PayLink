@@ -26,6 +26,7 @@ def upgrade() -> None:
     op.create_table(
         "payments",
         sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column("reference", sa.String(length=64), nullable=False),
         sa.Column("idempotency_key", sa.String(length=128), nullable=False),
         sa.Column("request_hash", sa.String(length=64), nullable=False),
         sa.Column("customer_id", sa.String(length=36), nullable=False),
@@ -53,6 +54,7 @@ def upgrade() -> None:
     op.create_index("ix_payments_biller_id", "payments", ["biller_id"], unique=False)
     op.create_index("ix_payments_customer_id", "payments", ["customer_id"], unique=False)
     op.create_index("ix_payments_idempotency_key", "payments", ["idempotency_key"], unique=True)
+    op.create_index("ix_payments_reference", "payments", ["reference"], unique=True)
     op.create_index("ix_payments_service_id", "payments", ["service_id"], unique=False)
     op.create_index("ix_payments_state", "payments", ["state"], unique=False)
 
@@ -62,7 +64,7 @@ def upgrade() -> None:
         sa.Column("payment_id", sa.String(length=36), nullable=False),
         sa.Column("from_state", sa.String(length=32), nullable=True),
         sa.Column("to_state", sa.String(length=32), nullable=False),
-        sa.Column("reason", sa.Text(), nullable=True),
+        sa.Column("reason", sa.Text(), nullable=False),
         sa.Column("triggered_by", sa.String(length=64), nullable=False),
         sa.Column("changed_at", sa.DateTime(), nullable=False),
         sa.ForeignKeyConstraint(["payment_id"], ["payments.id"]),
@@ -79,9 +81,11 @@ def upgrade() -> None:
         "biller_callbacks",
         sa.Column("id", sa.String(length=36), nullable=False),
         sa.Column("payment_id", sa.String(length=36), nullable=False),
-        sa.Column("biller_ref", sa.String(length=128), nullable=False),
-        sa.Column("status", sa.String(length=32), nullable=False),
-        sa.Column("raw_payload", sa.JSON(), nullable=False),
+        sa.Column("external_ref", sa.String(length=128), nullable=False),
+        sa.Column("raw_status", sa.String(length=64), nullable=False),
+        sa.Column("payload_json", sa.JSON(), nullable=False),
+        sa.Column("is_duplicate", sa.Boolean(), nullable=False),
+        sa.Column("is_conflicting", sa.Boolean(), nullable=False),
         sa.Column("received_at", sa.DateTime(), nullable=False),
         sa.ForeignKeyConstraint(["payment_id"], ["payments.id"]),
         sa.PrimaryKeyConstraint("id"),
@@ -101,6 +105,7 @@ def downgrade() -> None:
     op.drop_table("payment_state_history")
     op.drop_index("ix_payments_state", table_name="payments")
     op.drop_index("ix_payments_service_id", table_name="payments")
+    op.drop_index("ix_payments_reference", table_name="payments")
     op.drop_index("ix_payments_idempotency_key", table_name="payments")
     op.drop_index("ix_payments_customer_id", table_name="payments")
     op.drop_index("ix_payments_biller_id", table_name="payments")
