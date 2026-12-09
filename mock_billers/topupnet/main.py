@@ -7,7 +7,6 @@ import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from pydantic import BaseModel, Field, HttpUrl
 
-
 app = FastAPI(title="TopUpNet Mock Server")
 
 
