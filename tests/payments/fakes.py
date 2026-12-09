@@ -5,29 +5,8 @@ from uuid import UUID
 
 from sqlalchemy import Column, String, Table
 
+from app.modules.biller_catalog import models as _catalog_models  # noqa: F401
 from app.shared.database import Base
-
-for _tbl_name, _cols in [
-    ("users", [Column("id", String(36), primary_key=True)]),
-    (
-        "wallets",
-        [
-            Column("id", String(36), primary_key=True),
-            Column("user_id", String(36), unique=True),
-        ],
-    ),
-    ("billers", [Column("id", String(36), primary_key=True)]),
-    (
-        "biller_services",
-        [
-            Column("id", String(36), primary_key=True),
-            Column("biller_id", String(36)),
-        ],
-    ),
-]:
-    if _tbl_name not in Base.metadata.tables:
-        Table(_tbl_name, Base.metadata, *_cols)
-
 from app.shared.ports.audit_service import AuditActor, AuditEntityRef, AuditService
 from app.shared.ports.biller_port import (
     BillerInquiryResult,
@@ -50,6 +29,19 @@ from app.shared.ports.wallet_port import (
     WalletNotFoundError,
     WalletPort,
 )
+
+for _tbl_name, _cols in [
+    ("users", [Column("id", String(36), primary_key=True)]),
+    (
+        "wallets",
+        [
+            Column("id", String(36), primary_key=True),
+            Column("user_id", String(36), unique=True),
+        ],
+    ),
+]:
+    if _tbl_name not in Base.metadata.tables:
+        Table(_tbl_name, Base.metadata, *_cols)
 
 
 class FakeAuditService(AuditService):
@@ -163,7 +155,9 @@ class FakeBillerPort(BillerPort):
         )
         return BillerPayResult(
             status=self.next_pay_status,
-            biller_ref=self.next_biller_ref if self.next_pay_status in (BillerPayStatus.CONFIRMED, BillerPayStatus.ACCEPTED) else None,
+            biller_ref=self.next_biller_ref
+            if self.next_pay_status in (BillerPayStatus.CONFIRMED, BillerPayStatus.ACCEPTED)
+            else None,
             reason=self.next_reason,
             raw_response={"status": self.next_pay_status.value},
         )
