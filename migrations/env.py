@@ -3,6 +3,7 @@ from logging.config import fileConfig
 from alembic import context
 
 import app.modules.accounts_wallet.models
+import app.modules.audit.models
 import app.modules.biller_catalog.models
 import app.modules.payments.models
 import app.shared.config  # noqa: F401
