@@ -35,3 +35,9 @@ typing_extensions==4.16.0
 uvicorn==0.54.0
 python-dotenv==1.2.4
 tzdata==2026.2
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+cffi==2.1.1
+pwdlib==0.4.2
+pycparser==3.12
+PyJWT==2.15.1

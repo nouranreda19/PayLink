@@ -11,11 +11,11 @@ def test_calculate_balances_uses_decimal_exactly():
     entries = [
         LedgerEntry(
             available_delta=Decimal("0.20"),
-            hold_delta=Decimal("0.00"),
+            held_delta=Decimal("0.00"),
         ),
         LedgerEntry(
             available_delta=Decimal("0.10"),
-            hold_delta=Decimal("0.00"),
+            held_delta=Decimal("0.00"),
         ),
     ]
 
@@ -28,11 +28,11 @@ def test_calculate_balances_sums_available_and_held_deltas():
     entries = [
         LedgerEntry(
             available_delta=Decimal("0.20"),
-            hold_delta=Decimal("0.10"),
+            held_delta=Decimal("0.10"),
         ),
         LedgerEntry(
             available_delta=Decimal("0.10"),
-            hold_delta=Decimal("0.20"),
+            held_delta=Decimal("0.20"),
         ),
     ]
 

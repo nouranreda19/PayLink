@@ -1,4 +1,5 @@
-﻿from decimal import Decimal
+﻿
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -62,7 +63,10 @@ def _seed_reference_tables(db) -> None:
 
 @pytest.fixture
 def db_session():
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+    )
     Session = sessionmaker(bind=engine)
     session = Session()
     _seed_reference_tables(session)
@@ -158,14 +162,31 @@ def test_pay_bill_happy_path_and_agent_commission(wiring):
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("395.00")
     assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
     assert wallet.balances[UUID(AGENT_WALLET_ID)] == Decimal("1.00")
+
     assert len(audit.records) == 1
 
+    audit_record = audit.records[0]
+    assert audit_record["action"] == "PAYMENT_COMPLETED"
+    assert audit_record["actor"].actor_id == AGENT_ID
+    assert audit_record["actor"].actor_role == "AGENT"
+    assert audit_record["entity_ref"].entity_type == "PAYMENT"
+    assert isinstance(audit_record["entity_ref"].entity_id, UUID)
+    assert audit_record["amount"] == Decimal("105.00")
+    assert audit_record["reason"]
+    assert audit_record["metadata"]["reference"] == payment.reference
+    assert audit_record["metadata"]["state"] == "Completed"
+
     history = db.query(PaymentStateHistory).order_by(PaymentStateHistory.changed_at).all()
-    assert [h.to_state for h in history] == ["Initiated", "FundsHeld", "SentToBiller", "Completed"]
+    assert [h.to_state for h in history] == [
+        "Initiated",
+        "FundsHeld",
+        "SentToBiller",
+        "Completed",
+    ]
 
 
 def test_pay_bill_refusal_triggers_auto_refund(wiring):
-    service, db, _, wallet, biller, _, _, _, _ = wiring
+    service, db, _, wallet, biller, _, _, _, audit = wiring
     biller.next_inquiry_amount = Decimal("100.00")
     biller.next_pay_status = BillerPayStatus.REFUSED
 
@@ -194,6 +215,19 @@ def test_pay_bill_refusal_triggers_auto_refund(wiring):
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("500.00")
     assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
 
+    assert len(audit.records) == 1
+
+    audit_record = audit.records[0]
+    assert audit_record["action"] == "PAYMENT_REFUNDED"
+    assert audit_record["actor"].actor_id == CUST_ID
+    assert audit_record["actor"].actor_role == "CUSTOMER"
+    assert audit_record["entity_ref"].entity_type == "PAYMENT"
+    assert isinstance(audit_record["entity_ref"].entity_id, UUID)
+    assert audit_record["amount"] == Decimal("105.00")
+    assert audit_record["reason"]
+    assert audit_record["metadata"]["reference"] == payment.reference
+    assert audit_record["metadata"]["state"] == "Refunded"
+
     history = db.query(PaymentStateHistory).order_by(PaymentStateHistory.changed_at).all()
     assert [h.to_state for h in history] == [
         "Initiated",
@@ -205,7 +239,7 @@ def test_pay_bill_refusal_triggers_auto_refund(wiring):
 
 
 def test_pay_bill_fraud_block_rejects_without_holding_funds(wiring):
-    service, _, _, wallet, biller, _, _, fraud, _ = wiring
+    service, _, _, wallet, biller, _, _, fraud, audit = wiring
     biller.next_inquiry_amount = Decimal("100.00")
     fraud.passed = False
 
@@ -233,6 +267,19 @@ def test_pay_bill_fraud_block_rejects_without_holding_funds(wiring):
     assert payment.state == "Rejected"
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("500.00")
     assert len(biller.pay_calls) == 0
+
+    assert len(audit.records) == 1
+
+    audit_record = audit.records[0]
+    assert audit_record["action"] == "PAYMENT_REJECTED"
+    assert audit_record["actor"].actor_id == CUST_ID
+    assert audit_record["actor"].actor_role == "CUSTOMER"
+    assert audit_record["entity_ref"].entity_type == "PAYMENT"
+    assert isinstance(audit_record["entity_ref"].entity_id, UUID)
+    assert audit_record["amount"] == Decimal("105.00")
+    assert audit_record["reason"]
+    assert audit_record["metadata"]["reference"] == payment.reference
+    assert audit_record["metadata"]["state"] == "Rejected"
 
 
 def test_idempotency_replay_and_conflict(wiring):

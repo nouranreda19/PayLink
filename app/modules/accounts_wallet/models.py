@@ -19,6 +19,7 @@ class User(Base):
     full_name = Column(String(150), nullable=False)
     phone_number = Column(String(20), unique=True, nullable=False)
     email = Column(String(254), unique=True, nullable=False)
+    password_hash = Column(String(255), nullable=False)
     role = Column(String(30), nullable=False)
     verification_level = Column(
         String(20), default="basic", nullable=False

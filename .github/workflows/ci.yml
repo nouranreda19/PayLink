@@ -7,10 +7,19 @@ on:
     tags:
       - "phase-*"
   pull_request:
-  
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "PayLink_CI_Test_2026!"
+        ports:
+          - 1433:1433
 
     steps:
       - name: Checkout repository
@@ -21,10 +30,60 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Install ODBC Driver 18
+        run: |
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18 unixodbc-dev
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Wait for SQL Server and create test database
+        env:
+          DB_PASSWORD: "PayLink_CI_Test_2026!"
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          import pyodbc
+
+          connection_string = (
+              "DRIVER={ODBC Driver 18 for SQL Server};"
+              "SERVER=localhost,1433;"
+              "DATABASE=master;"
+              "UID=sa;"
+              f"PWD={os.environ['DB_PASSWORD']};"
+              "Encrypt=yes;"
+              "TrustServerCertificate=yes;"
+          )
+
+          connection = None
+
+          for attempt in range(60):
+              try:
+                  connection = pyodbc.connect(
+                      connection_string,
+                      timeout=3,
+                      autocommit=True,
+                  )
+                  break
+              except pyodbc.Error:
+                  if attempt == 59:
+                      raise
+                  time.sleep(2)
+
+          cursor = connection.cursor()
+          cursor.execute(
+              "IF DB_ID('PayLink_WalletConcurrencyTest') IS NULL "
+              "CREATE DATABASE PayLink_WalletConcurrencyTest"
+          )
+          cursor.close()
+          connection.close()
+
+          print("Concurrency test database is ready.")
+          PY
 
       - name: Run Ruff
         run: python -m ruff check .
@@ -32,6 +91,8 @@ jobs:
       - name: Run Tests
         env:
           AGENT_COMMISSION_RATE: "0.40"
+          JWT_SECRET_KEY: "ci-only-test-secret-not-for-production-0123456789abcdef"
+          DATABASE_URL: "mssql+pyodbc://sa:PayLink_CI_Test_2026!@localhost:1433/PayLink_WalletConcurrencyTest?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes"
         run: python -m pytest
 
       - name: Build Docker Image
