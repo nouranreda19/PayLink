@@ -10,13 +10,16 @@ from app.modules.accounts_wallet.api.router import (
 )
 from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
 from app.modules.audit.repo.audit_adapter import AuditAdapter
+from app.modules.biller_catalog.router import router as catalog_router
 from app.modules.biller_catalog.service import CatalogService
+from app.modules.fees.router import router as fees_router
 from app.modules.fees.service import FeeService
 from app.modules.payments.fraud_adapter import ConfigFraudAdapter
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
 from app.shared.clock import SystemClock
+from app.shared.config_router import router as config_router
 from app.shared.config_service import ConfigService
 from app.shared.database import get_db
 
@@ -29,6 +32,7 @@ def build_payment_service(
     """Composition root for PaymentService with real module adapters."""
     clock = SystemClock()
     config_service = ConfigService(db)
+
     try:
         config_service.initialize_config(idempotency_retention_hours=24)
     except SQLAlchemyError:
@@ -41,7 +45,11 @@ def build_payment_service(
         biller_port=BillerGatewayAdapter(),
         catalog_port=CatalogService(db),
         fee_port=FeeService(db),
-        fraud_port=ConfigFraudAdapter(db=db, clock=clock, config_service=config_service),
+        fraud_port=ConfigFraudAdapter(
+            db=db,
+            clock=clock,
+            config_service=config_service,
+        ),
         audit_service=AuditAdapter(db, clock),
         config_service=config_service,
     )
@@ -52,6 +60,9 @@ app.dependency_overrides[get_payment_service] = build_payment_service
 app.include_router(auth_router)
 app.include_router(wallet_router)
 app.include_router(payments_router)
+app.include_router(catalog_router)
+app.include_router(fees_router)
+app.include_router(config_router)
 
 
 @app.get("/")

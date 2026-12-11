@@ -4,6 +4,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.modules.accounts_wallet.models import User
+from app.modules.audit.repo.audit_adapter import AuditAdapter
 from app.modules.fees.fee_tier_service import FeeTierService
 from app.modules.fees.promotion_service import PromotionService
 from app.modules.fees.schemas import (
@@ -12,24 +14,35 @@ from app.modules.fees.schemas import (
     PromotionCreate,
     PromotionResponse,
 )
+from app.shared.clock import SystemClock
 from app.shared.database import get_db
+from app.shared.ports.audit_service import AuditActor
+from app.shared.security.dependencies import require_roles
 
 router = APIRouter(
     prefix="/api/v1/fees",
     tags=["fees"],
 )
 
+admin_only = require_roles("ADMIN")
+
 
 def get_fee_tier_service(
     db: Annotated[Session, Depends(get_db)],
 ) -> FeeTierService:
-    return FeeTierService(db)
+    return FeeTierService(
+        db=db,
+        audit_service=AuditAdapter(db, SystemClock()),
+    )
 
 
 def get_promotion_service(
     db: Annotated[Session, Depends(get_db)],
 ) -> PromotionService:
-    return PromotionService(db)
+    return PromotionService(
+        db=db,
+        audit_service=AuditAdapter(db, SystemClock()),
+    )
 
 
 FeeTierDependency = Annotated[
@@ -42,6 +55,19 @@ PromotionDependency = Annotated[
     PromotionService,
     Depends(get_promotion_service),
 ]
+
+
+AdminDependency = Annotated[
+    User,
+    Depends(admin_only),
+]
+
+
+def get_audit_actor(admin: User) -> AuditActor:
+    return AuditActor(
+        actor_id=str(admin.id),
+        actor_role=admin.role,
+    )
 
 
 # ==================== Fee Tiers ====================
@@ -66,6 +92,7 @@ def replace_tiers(
     biller_id: UUID,
     data: FeeTiersUpdate,
     service: FeeTierDependency,
+    admin: AdminDependency,
 ):
     try:
         tiers = [
@@ -77,7 +104,11 @@ def replace_tiers(
             for tier in data.tiers
         ]
 
-        return service.replace_tiers(biller_id, tiers)
+        return service.replace_tiers(
+            biller_id,
+            tiers,
+            actor=get_audit_actor(admin),
+        )
 
     except ValueError as exc:
         raise HTTPException(
@@ -98,6 +129,7 @@ def create_promotion(
     biller_id: UUID,
     data: PromotionCreate,
     service: PromotionDependency,
+    admin: AdminDependency,
 ):
     try:
         return service.create_promotion(
@@ -105,6 +137,7 @@ def create_promotion(
             name=data.name,
             start_date=data.start_date,
             end_date=data.end_date,
+            actor=get_audit_actor(admin),
         )
 
     except ValueError as exc:
@@ -132,9 +165,13 @@ def list_promotions(
 def disable_promotion(
     promotion_id: UUID,
     service: PromotionDependency,
+    admin: AdminDependency,
 ):
     try:
-        return service.disable_promotion(promotion_id)
+        return service.disable_promotion(
+            promotion_id,
+            actor=get_audit_actor(admin),
+        )
 
     except ValueError as exc:
         raise HTTPException(
