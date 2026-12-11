@@ -17,7 +17,8 @@ from app.modules.fees.service import FeeService
 
 
 @pytest.fixture
-def setup():
+def setup(monkeypatch):
+    monkeypatch.setenv("AGENT_COMMISSION_RATE", "0.40")
     engine = create_engine("sqlite:///:memory:")
 
     Biller.__table__.create(engine)
