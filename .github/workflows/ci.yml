@@ -32,7 +32,8 @@ jobs:
       - name: Run Tests
         env:
           AGENT_COMMISSION_RATE: "0.40"
+          JWT_SECRET_KEY: "ci-only-test-secret-not-for-production-0123456789abcdef"
         run: python -m pytest
-
+        
       - name: Build Docker Image
         run: docker build -t paylink-app .
