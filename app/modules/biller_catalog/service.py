@@ -6,9 +6,16 @@ from sqlalchemy.orm import Session
 from app.modules.biller_catalog.models import Biller, BillerService
 from app.modules.biller_catalog.schemas import (
     BillerCreate,
+    BillerResponse,
     BillerServiceCreate,
+    BillerServiceResponse,
     BillerServiceUpdate,
     BillerUpdate,
+)
+from app.shared.ports.audit_service import (
+    AuditActor,
+    AuditEntityRef,
+    AuditService,
 )
 from app.shared.ports.catalog_port import (
     BillerServiceInfo,
@@ -18,13 +25,84 @@ from app.shared.ports.catalog_port import (
 
 
 class CatalogService(CatalogPort):
-    def __init__(self, db: Session):
+    def __init__(
+        self,
+        db: Session,
+        audit_service: AuditService | None = None,
+    ):
         self.db = db
+        self.audit_service = audit_service
+
+    # ==================== Audit ====================
+
+    def _snapshot(
+        self,
+        entity: Biller | BillerService,
+    ) -> dict[str, Any]:
+        if isinstance(entity, Biller):
+            return BillerResponse.model_validate(
+                entity
+            ).model_dump(mode="json")
+
+        return BillerServiceResponse.model_validate(
+            entity
+        ).model_dump(mode="json")
+
+    def _save_with_audit(
+        self,
+        entity: Biller | BillerService,
+        actor: AuditActor | None,
+        action: str,
+        before: dict[str, Any] | None = None,
+    ) -> None:
+        try:
+            self.db.flush()
+
+            if actor is not None:
+                if self.audit_service is None:
+                    raise RuntimeError(
+                        "Audit service is not configured"
+                    )
+
+                entity_type = (
+                    "BILLER"
+                    if isinstance(entity, Biller)
+                    else "BILLER_SERVICE"
+                )
+
+                self.audit_service.record(
+                    actor=actor,
+                    action=action,
+                    entity_ref=AuditEntityRef(
+                        entity_type=entity_type,
+                        entity_id=UUID(str(entity.id)),
+                    ),
+                    amount=None,
+                    reason="Catalog updated",
+                    metadata={
+                        "before": before,
+                        "after": self._snapshot(entity),
+                    },
+                )
+
+            self.db.commit()
+
+        except Exception:
+            self.db.rollback()
+            raise
+
+        self.db.refresh(entity)
 
     # ==================== Billers ====================
 
-    def create_biller(self, data: BillerCreate) -> Biller:
-        existing = self.db.query(Biller).filter(Biller.code == data.code).first()
+    def create_biller(
+        self,
+        data: BillerCreate,
+        actor: AuditActor | None = None,
+    ) -> Biller:
+        existing = self.db.query(Biller).filter(
+            Biller.code == data.code
+        ).first()
 
         if existing is not None:
             raise ValueError("Biller code already exists")
@@ -37,8 +115,12 @@ class CatalogService(CatalogPort):
         self.validate_fee_settings(biller)
 
         self.db.add(biller)
-        self.db.commit()
-        self.db.refresh(biller)
+
+        self._save_with_audit(
+            entity=biller,
+            actor=actor,
+            action="CREATE_BILLER",
+        )
 
         return biller
 
@@ -57,7 +139,9 @@ class CatalogService(CatalogPort):
         query = self.db.query(Biller)
 
         if active_only:
-            query = query.filter(Biller.is_active.is_(True))
+            query = query.filter(
+                Biller.is_active.is_(True)
+            )
 
         return query.order_by(Biller.name).all()
 
@@ -65,14 +149,22 @@ class CatalogService(CatalogPort):
         self,
         biller_id: UUID,
         data: BillerUpdate,
+        actor: AuditActor | None = None,
     ) -> Biller:
         biller = self.get_biller(biller_id)
 
         changes = data.model_dump(exclude_unset=True)
 
-        for field in ("name", "protocol", "fee_type", "commission_rate"):
+        for field in (
+            "name",
+            "protocol",
+            "fee_type",
+            "commission_rate",
+        ):
             if field in changes and changes[field] is None:
                 raise ValueError(f"{field} cannot be null")
+
+        before = self._snapshot(biller)
 
         try:
             for field, value in changes.items():
@@ -80,23 +172,36 @@ class CatalogService(CatalogPort):
 
             self.validate_fee_settings(biller)
 
-            self.db.commit()
+            self._save_with_audit(
+                entity=biller,
+                actor=actor,
+                action="UPDATE_BILLER",
+                before=before,
+            )
 
         except Exception:
             self.db.rollback()
             raise
 
-        self.db.refresh(biller)
-
         return biller
 
-    def disable_biller(self, biller_id: UUID) -> Biller:
+    def disable_biller(
+        self,
+        biller_id: UUID,
+        actor: AuditActor | None = None,
+    ) -> Biller:
         biller = self.get_biller(biller_id)
+
+        before = self._snapshot(biller)
 
         biller.is_active = False
 
-        self.db.commit()
-        self.db.refresh(biller)
+        self._save_with_audit(
+            entity=biller,
+            actor=actor,
+            action="DISABLE_BILLER",
+            before=before,
+        )
 
         return biller
 
@@ -106,6 +211,7 @@ class CatalogService(CatalogPort):
         self,
         biller_id: UUID,
         data: BillerServiceCreate,
+        actor: AuditActor | None = None,
     ) -> BillerService:
         biller = self.get_biller(biller_id)
 
@@ -131,13 +237,23 @@ class CatalogService(CatalogPort):
         )
 
         self.db.add(service)
-        self.db.commit()
-        self.db.refresh(service)
+
+        self._save_with_audit(
+            entity=service,
+            actor=actor,
+            action="CREATE_BILLER_SERVICE",
+        )
 
         return service
 
-    def get_service(self, service_id: UUID) -> BillerService:
-        service = self.db.get(BillerService, str(service_id))
+    def get_service(
+        self,
+        service_id: UUID,
+    ) -> BillerService:
+        service = self.db.get(
+            BillerService,
+            str(service_id),
+        )
 
         if service is None:
             raise ValueError("Service not found")
@@ -159,7 +275,9 @@ class CatalogService(CatalogPort):
         )
 
         if active_only:
-            query = query.filter(BillerService.is_active.is_(True))
+            query = query.filter(
+                BillerService.is_active.is_(True)
+            )
 
         return query.order_by(BillerService.name).all()
 
@@ -167,6 +285,7 @@ class CatalogService(CatalogPort):
         self,
         service_id: UUID,
         data: BillerServiceUpdate,
+        actor: AuditActor | None = None,
     ) -> BillerService:
         service = self.get_service(service_id)
 
@@ -176,30 +295,46 @@ class CatalogService(CatalogPort):
             if value is None:
                 raise ValueError(f"{field} cannot be null")
 
+        before = self._snapshot(service)
+
         for field, value in changes.items():
             setattr(service, field, value)
 
-        self.db.commit()
-        self.db.refresh(service)
+        self._save_with_audit(
+            entity=service,
+            actor=actor,
+            action="UPDATE_BILLER_SERVICE",
+            before=before,
+        )
 
         return service
 
     def disable_service(
         self,
         service_id: UUID,
+        actor: AuditActor | None = None,
     ) -> BillerService:
         service = self.get_service(service_id)
 
+        before = self._snapshot(service)
+
         service.is_active = False
 
-        self.db.commit()
-        self.db.refresh(service)
+        self._save_with_audit(
+            entity=service,
+            actor=actor,
+            action="DISABLE_BILLER_SERVICE",
+            before=before,
+        )
 
         return service
 
     # ==================== Validation ====================
 
-    def validate_fee_settings(self, biller: Biller) -> None:
+    def validate_fee_settings(
+        self,
+        biller: Biller,
+    ) -> None:
         if biller.fee_type == "fixed":
             if biller.fixed_fee is None:
                 raise ValueError("Fixed fee is required")
@@ -222,27 +357,46 @@ class CatalogService(CatalogPort):
         service_id: UUID,
         input_fields: dict[str, Any],
     ) -> BillerServiceInfo:
-
         biller = self.db.get(Biller, str(biller_id))
 
         if biller is None or not biller.is_active:
-            raise CatalogValidationError("Biller is not available")
+            raise CatalogValidationError(
+                "Biller is not available"
+            )
 
-        service = self.db.get(BillerService, str(service_id))
+        service = self.db.get(
+            BillerService,
+            str(service_id),
+        )
 
-        if service is None or not service.is_active or service.biller_id != biller.id:
-            raise CatalogValidationError("Service is not available")
+        if (
+            service is None
+            or not service.is_active
+            or service.biller_id != biller.id
+        ):
+            raise CatalogValidationError(
+                "Service is not available"
+            )
 
-        required_fields = service.required_fields_schema.get("required", [])
+        required_fields = service.required_fields_schema.get(
+            "required",
+            [],
+        )
 
         for field in required_fields:
             value = input_fields.get(field)
 
-            if value is None or (isinstance(value, str) and not value.strip()):
-                raise CatalogValidationError(f"Missing required field: {field}")
+            if value is None or (
+                isinstance(value, str) and not value.strip()
+            ):
+                raise CatalogValidationError(
+                    f"Missing required field: {field}"
+                )
 
             if not isinstance(value, str):
-                raise CatalogValidationError(f"Invalid value for field: {field}")
+                raise CatalogValidationError(
+                    f"Invalid value for field: {field}"
+                )
 
         return BillerServiceInfo(
             biller_id=UUID(biller.id),

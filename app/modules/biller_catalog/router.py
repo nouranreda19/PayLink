@@ -4,6 +4,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.modules.accounts_wallet.models import User
+from app.modules.audit.repo.audit_adapter import AuditAdapter
 from app.modules.biller_catalog.schemas import (
     BillerCreate,
     BillerResponse,
@@ -13,24 +15,44 @@ from app.modules.biller_catalog.schemas import (
     BillerUpdate,
 )
 from app.modules.biller_catalog.service import CatalogService
+from app.shared.clock import SystemClock
 from app.shared.database import get_db
+from app.shared.ports.audit_service import AuditActor
+from app.shared.security.dependencies import require_roles
 
 router = APIRouter(
     prefix="/api/v1/catalog",
     tags=["catalog"],
 )
 
+admin_only = require_roles("ADMIN")
+
 
 def get_catalog_service(
     db: Annotated[Session, Depends(get_db)],
 ) -> CatalogService:
-    return CatalogService(db)
+    return CatalogService(
+        db=db,
+        audit_service=AuditAdapter(db, SystemClock()),
+    )
 
 
 CatalogDependency = Annotated[
     CatalogService,
     Depends(get_catalog_service),
 ]
+
+AdminDependency = Annotated[
+    User,
+    Depends(admin_only),
+]
+
+
+def get_audit_actor(admin: User) -> AuditActor:
+    return AuditActor(
+        actor_id=str(admin.id),
+        actor_role=admin.role,
+    )
 
 
 # ==================== Billers ====================
@@ -44,9 +66,13 @@ CatalogDependency = Annotated[
 def create_biller(
     data: BillerCreate,
     service: CatalogDependency,
+    admin: AdminDependency,
 ):
     try:
-        return service.create_biller(data)
+        return service.create_biller(
+            data,
+            actor=get_audit_actor(admin),
+        )
 
     except ValueError as exc:
         raise HTTPException(
@@ -96,9 +122,14 @@ def update_biller(
     biller_id: UUID,
     data: BillerUpdate,
     service: CatalogDependency,
+    admin: AdminDependency,
 ):
     try:
-        return service.update_biller(biller_id, data)
+        return service.update_biller(
+            biller_id,
+            data,
+            actor=get_audit_actor(admin),
+        )
 
     except ValueError as exc:
         raise HTTPException(
@@ -114,9 +145,13 @@ def update_biller(
 def disable_biller(
     biller_id: UUID,
     service: CatalogDependency,
+    admin: AdminDependency,
 ):
     try:
-        return service.disable_biller(biller_id)
+        return service.disable_biller(
+            biller_id,
+            actor=get_audit_actor(admin),
+        )
 
     except ValueError as exc:
         raise HTTPException(
@@ -137,9 +172,14 @@ def create_service(
     biller_id: UUID,
     data: BillerServiceCreate,
     service: CatalogDependency,
+    admin: AdminDependency,
 ):
     try:
-        return service.create_service(biller_id, data)
+        return service.create_service(
+            biller_id,
+            data,
+            actor=get_audit_actor(admin),
+        )
 
     except ValueError as exc:
         raise HTTPException(
@@ -201,9 +241,14 @@ def update_service(
     service_id: UUID,
     data: BillerServiceUpdate,
     service: CatalogDependency,
+    admin: AdminDependency,
 ):
     try:
-        return service.update_service(service_id, data)
+        return service.update_service(
+            service_id,
+            data,
+            actor=get_audit_actor(admin),
+        )
 
     except ValueError as exc:
         raise HTTPException(
@@ -219,9 +264,13 @@ def update_service(
 def disable_service(
     service_id: UUID,
     service: CatalogDependency,
+    admin: AdminDependency,
 ):
     try:
-        return service.disable_service(service_id)
+        return service.disable_service(
+            service_id,
+            actor=get_audit_actor(admin),
+        )
 
     except ValueError as exc:
         raise HTTPException(
