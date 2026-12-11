@@ -13,7 +13,7 @@ from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
 from app.modules.biller_catalog.models import Biller, BillerService
 from app.modules.payments.models import Payment
 from app.shared.clock import FakeClock
-from app.shared.database import engine
+from app.shared.database import Base, engine
 from app.shared.ports.wallet_port import InsufficientFundsError
 
 EXPECTED_DATABASE = "PayLink_WalletConcurrencyTest"
@@ -29,6 +29,7 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
         ).scalar_one()
 
     assert actual_database == EXPECTED_DATABASE
+    Base.metadata.create_all(bind=engine)
 
     SessionLocal = sessionmaker(
         bind=engine,
