@@ -8,20 +8,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.shared.clock import Clock
-from app.shared.config_service import ConfigService
-from app.shared.database import Base
-from app.shared.ports.biller_port import (
-    BillerInquiryResult,
-    BillerPayResult,
-    BillerPayStatus,
-)
-
-# Remove stub tables if an earlier unit test registered lightweight mocks on Base.metadata
-for _stub_table in ("users", "wallets", "billers", "biller_services"):
-    if _stub_table in Base.metadata.tables:
-        Base.metadata.remove(Base.metadata.tables[_stub_table])
-
 from app.modules.accounts_wallet.models import LedgerEntry, User, Wallet
 from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
 from app.modules.audit.repo.audit_adapter import AuditAdapter
@@ -32,6 +18,22 @@ from app.modules.payments.fraud_adapter import ConfigFraudAdapter
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
+from app.shared.clock import Clock
+from app.shared.config_service import ConfigService
+from app.shared.database import Base
+from app.shared.ports.biller_port import (
+    BillerInquiryResult,
+    BillerPayResult,
+    BillerPayStatus,
+)
+
+# Ensure real ORM tables are registered on Base.metadata (not stub tables from unit tests)
+for _real_model in (User, Wallet, LedgerEntry, Biller, BillerService):
+    _tbl = _real_model.__table__
+    if _tbl.name in Base.metadata.tables and Base.metadata.tables[_tbl.name] is not _tbl:
+        Base.metadata.remove(Base.metadata.tables[_tbl.name])
+    if _tbl.name not in Base.metadata.tables:
+        Base.metadata._add_table(_tbl.name, _tbl.schema, _tbl)
 
 
 class MutableClock(Clock):
@@ -77,8 +79,7 @@ def _setup_env():
         poolclass=StaticPool,
     )
     Base.metadata.create_all(bind=engine)
-    for model_cls in (User, Wallet, LedgerEntry, Biller, BillerService):
-        model_cls.__table__.create(bind=engine, checkfirst=True)
+
     SessionLocal = sessionmaker(bind=engine)
     db = SessionLocal()
     clock = MutableClock(datetime(2026, 5, 1, 12, 0, tzinfo=UTC))
@@ -205,7 +206,7 @@ def test_real_adapters_end_to_end_topupnet_callback_and_limits() -> None:
         assert pay_data["state"] == "SentToBiller"
         ref = pay_data["reference"]
 
-        # 3. TopUpNet sends native "SUCCESS" callback -> transitions to COMPLETED
+        # 3. TopUpNet sends native "SUCCESS" callback -> transitions to Completed
         resp_cb = client.post(
             "/api/v1/payments/callbacks/TOPUP_NET",
             json={
@@ -216,6 +217,5 @@ def test_real_adapters_end_to_end_topupnet_callback_and_limits() -> None:
         )
         assert resp_cb.status_code == 200
         assert resp_cb.json()["state"] == "Completed"
-    
     finally:
         db.close()
