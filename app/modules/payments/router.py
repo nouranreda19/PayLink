@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel
 
+from app.integrations.billers.topupnet import TopUpNetAdapter
 from app.modules.payments.commands import (
     HandleBillerCallbackCommand,
     PaymentCommandInvoker,
@@ -22,7 +23,6 @@ from app.modules.payments.service import (
 )
 from app.shared.ports.biller_port import (
     BillerError,
-    BillerPayStatus,
     BillerUnavailableError,
 )
 from app.shared.ports.catalog_port import CatalogValidationError
@@ -33,9 +33,11 @@ router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
 
 class BillerCallbackPayload(BaseModel):
     payment_ref: str
-    status: BillerPayStatus
+    status: str
     biller_ref: str | None = None
     reason: str | None = None
+    message: str | None = None
+    error_code: str | None = None
 
 
 def get_payment_service() -> PaymentService:
@@ -88,13 +90,15 @@ def handle_biller_callback(
     service: Annotated[PaymentService, Depends(get_payment_service)],
 ) -> PaymentResponse:
     try:
+        raw_dict = payload.model_dump(mode="json")
+        normalized = TopUpNetAdapter.normalize_callback(raw_dict)
         HandleBillerCallbackCommand(
             service=service,
             payment_ref=payload.payment_ref,
-            status=payload.status,
-            external_ref=payload.biller_ref or "",
-            payload_json=payload.model_dump(mode="json"),
-            reason=payload.reason,
+            status=normalized.status,
+            external_ref=normalized.biller_ref or "",
+            payload_json=raw_dict,
+            reason=normalized.reason,
         ).execute()
         detail = service.get_payment_detail(payload.payment_ref)
         return PaymentResponse(

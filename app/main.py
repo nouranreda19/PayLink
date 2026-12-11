@@ -1,5 +1,5 @@
-﻿
-from fastapi import Depends, FastAPI
+﻿from fastapi import Depends, FastAPI
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.integrations.billers.gateway import BillerGatewayAdapter
 from app.modules.accounts_wallet.api.router import (
@@ -12,10 +12,12 @@ from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
 from app.modules.audit.repo.audit_adapter import AuditAdapter
 from app.modules.biller_catalog.service import CatalogService
 from app.modules.fees.service import FeeService
+from app.modules.payments.fraud_adapter import ConfigFraudAdapter
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
 from app.shared.clock import SystemClock
+from app.shared.config_service import ConfigService
 from app.shared.database import get_db
 
 app = FastAPI(title="PayLink API", version="1.0.0")
@@ -24,13 +26,13 @@ app = FastAPI(title="PayLink API", version="1.0.0")
 def build_payment_service(
     db=Depends(get_db),  # noqa: B008
 ) -> PaymentService:
-    """
-    Composition root for PaymentService.
-
-    TODO(team-integration): Replace the fraud placeholder
-    with the concrete FraudAdapter during team integration.
-    """
+    """Composition root for PaymentService with real module adapters."""
     clock = SystemClock()
+    config_service = ConfigService(db)
+    try:
+        config_service.initialize_config(idempotency_retention_hours=24)
+    except SQLAlchemyError:
+        db.rollback()
 
     return PaymentService(
         db=db,
@@ -39,8 +41,9 @@ def build_payment_service(
         biller_port=BillerGatewayAdapter(),
         catalog_port=CatalogService(db),
         fee_port=FeeService(db),
-        fraud_port=None,  # type: ignore[arg-type]
+        fraud_port=ConfigFraudAdapter(db=db, clock=clock, config_service=config_service),
         audit_service=AuditAdapter(db, clock),
+        config_service=config_service,
     )
 
 
