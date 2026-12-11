@@ -165,7 +165,7 @@ class HandleBillerCallbackCommand(PaymentCommand):
 
 
 class ExpireCallbackDeadlineCommand(PaymentCommand):
-    """Fails and auto-refunds SentToBiller payments that exceeded their 15-minute callback deadline."""
+    """Fails and auto-refunds SentToBiller payments that exceeded their configured callback deadline."""
 
     def __init__(self, service: PaymentService, payment_ref: str) -> None:
         self.service = service
@@ -187,7 +187,7 @@ class ExpireCallbackDeadlineCommand(PaymentCommand):
         created = payment.created_at
         if created.tzinfo is None:
             created = created.replace(tzinfo=now.tzinfo)
-        if now < created + self.service.CALLBACK_TIMEOUT:
+        if now < created + self.service.get_callback_timeout():
             return
 
         lifecycle = PaymentLifecycle(
@@ -230,7 +230,7 @@ class PaymentCommandInvoker:
                 created = payment.created_at
                 if created.tzinfo is None:
                     created = created.replace(tzinfo=now.tzinfo)
-                if now >= created + self.service.CALLBACK_TIMEOUT:
+                if now >= created + self.service.get_callback_timeout():
                     ExpireCallbackDeadlineCommand(self.service, payment.reference).execute()
                     executed += 1
                 continue

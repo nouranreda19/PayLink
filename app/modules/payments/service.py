@@ -19,6 +19,7 @@ from app.modules.payments.schemas import (
 )
 from app.modules.payments.state_machine import PaymentLifecycle
 from app.shared.clock import Clock
+from app.shared.config_service import ConfigService
 from app.shared.ports.audit_service import AuditActor, AuditEntityRef, AuditService
 from app.shared.ports.biller_port import BillerPayStatus, BillerPort
 from app.shared.ports.catalog_port import CatalogPort
@@ -53,6 +54,7 @@ class PaymentService:
         fee_port: FeePort,
         fraud_port: FraudPort,
         audit_service: AuditService | None = None,
+        config_service: ConfigService | None = None,
     ) -> None:
         self.db = db
         self.clock = clock
@@ -62,6 +64,7 @@ class PaymentService:
         self.fee_port = fee_port
         self.fraud_port = fraud_port
         self.audit_service = audit_service
+        self.config_service = config_service
 
     def _resolve_wallet_id(self, user_id: str) -> UUID:
         row = self.db.execute(
@@ -146,6 +149,28 @@ class PaymentService:
             metadata={"reference": payment.reference, "state": payment.state},
         )
 
+    def get_callback_timeout(self) -> timedelta:
+        if self.config_service is not None:
+            try:
+                cfg = self.config_service.get_config()
+                return timedelta(seconds=cfg.async_callback_timeout_seconds)
+            except ValueError:
+                pass
+        return self.CALLBACK_TIMEOUT
+
+    def _validate_single_payment_limits(self, total_amount: Decimal) -> None:
+        if self.config_service is None:
+            return
+        try:
+            cfg = self.config_service.get_config()
+        except ValueError:
+            return
+        if total_amount < cfg.min_single_payment or total_amount > cfg.max_single_payment:
+            raise AmountMismatchError(
+                f"Payment total {total_amount} must be between "
+                f"{cfg.min_single_payment} and {cfg.max_single_payment}."
+            )
+
     def pay_bill(self, idempotency_key: str, req: PayBillRequest) -> PaymentResponse:
         now = self.clock.now()
         req_hash = self._hash_request(req)
@@ -183,6 +208,7 @@ class PaymentService:
             raise AmountMismatchError(
                 f"Expected payment total {expected_total}, got {req.total_amount}."
             )
+        self._validate_single_payment_limits(expected_total)
 
         customer_wallet_id = self._resolve_wallet_id(req.customer_id)
         if req.agent_id:
