@@ -2,6 +2,8 @@ services:
   app:
     build: .
     container_name: paylink-app
+    environment:
+      AGENT_COMMISSION_RATE: "${AGENT_COMMISSION_RATE:-0.40}"
     ports:
       - "8000:8000"
     depends_on:

@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
@@ -109,7 +110,11 @@ class FeeService(FeePort):
         if not is_agent:
             return Decimal("0.00")
 
-        return (fee_amount * Decimal("0.40")).quantize(
+        commission_rate = Decimal(
+            os.environ["AGENT_COMMISSION_RATE"]
+        )
+
+        return (fee_amount * commission_rate).quantize(
             Decimal("0.01"),
             rounding=ROUND_CEILING,
         )
