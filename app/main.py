@@ -1,49 +1,53 @@
-from collections.abc import Generator
-
+﻿
 from fastapi import Depends, FastAPI
-from sqlalchemy.orm import Session
 
 from app.integrations.billers.gateway import BillerGatewayAdapter
+from app.modules.accounts_wallet.api.router import (
+    auth_router,
+)
+from app.modules.accounts_wallet.api.router import (
+    router as wallet_router,
+)
+from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
+from app.modules.audit.repo.audit_adapter import AuditAdapter
 from app.modules.biller_catalog.service import CatalogService
 from app.modules.fees.service import FeeService
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
 from app.shared.clock import SystemClock
-from app.shared.database import SessionLocal
+from app.shared.database import get_db
 
 app = FastAPI(title="PayLink API", version="1.0.0")
 
 
-def get_db() -> Generator[Session, None, None]:
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def build_payment_service(db: Session = Depends(get_db)) -> PaymentService:  # noqa: B008
+def build_payment_service(
+    db=Depends(get_db),  # noqa: B008
+) -> PaymentService:
     """
     Composition root for PaymentService.
-    TODO(team-integration): Replace None placeholders with concrete adapters:
-      - wallet_port: WalletAdapter(db)
-      - fraud_port: FraudAdapter(db)
-      - audit_service: AuditServiceAdapter(db)
+
+    TODO(team-integration): Replace the fraud placeholder
+    with the concrete FraudAdapter during team integration.
     """
+    clock = SystemClock()
+
     return PaymentService(
         db=db,
-        clock=SystemClock(),
-        wallet_port=None,  # type: ignore[arg-type]
+        clock=clock,
+        wallet_port=WalletAdapter(db=db, clock=clock),
         biller_port=BillerGatewayAdapter(),
         catalog_port=CatalogService(db),
         fee_port=FeeService(db),
         fraud_port=None,  # type: ignore[arg-type]
-        audit_service=None,
+        audit_service=AuditAdapter(db, clock),
     )
 
 
 app.dependency_overrides[get_payment_service] = build_payment_service
+
+app.include_router(auth_router)
+app.include_router(wallet_router)
 app.include_router(payments_router)
 
 
