@@ -223,3 +223,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 *.db
+
+# PayLink RabbitMQ configuration
+!rabbitmq/
+!rabbitmq/**

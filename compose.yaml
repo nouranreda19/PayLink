@@ -1,3 +1,4 @@
+
 services:
   app:
     build: .
@@ -20,5 +21,24 @@ services:
     volumes:
       - sqlserver-data:/var/opt/mssql
 
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: paylink-rabbitmq
+    hostname: paylink-rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 15s
+      retries: 5
+      start_period: 90s
+
 volumes:
   sqlserver-data:
+  rabbitmq-data:
