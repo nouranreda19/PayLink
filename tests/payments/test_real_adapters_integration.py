@@ -219,3 +219,125 @@ def test_real_adapters_end_to_end_topupnet_callback_and_limits() -> None:
         assert resp_cb.json()["state"] == "Completed"
     finally:
         db.close()
+
+
+def test_real_agent_commission_credit(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_COMMISSION_RATE", "0.40")
+
+    db, clock, config_service, user_id, biller_id, service_id = _setup_env()
+
+    agent_id = str(uuid.uuid4())
+    agent_wallet_id = str(uuid.uuid4())
+
+    try:
+        db.add(
+            User(
+                id=agent_id,
+                full_name="Test Agent",
+                phone_number="01000000002",
+                email="agent@example.com",
+                password_hash="hashed",
+                role="agent",
+                verification_level="basic",
+                status="active",
+                created_at=clock.now(),
+            )
+        )
+
+        db.add(
+            Wallet(
+                id=agent_wallet_id,
+                user_id=agent_id,
+                currency="EGP",
+                created_at=clock.now(),
+            )
+        )
+
+        db.commit()
+
+        test_app = FastAPI()
+        test_app.include_router(payments_router)
+
+        def override_service() -> PaymentService:
+            return PaymentService(
+                db=db,
+                clock=clock,
+                wallet_port=WalletAdapter(db=db, clock=clock),
+                biller_port=StubGatewayBiller(),
+                catalog_port=CatalogService(db),
+                fee_port=FeeService(db),
+                fraud_port=ConfigFraudAdapter(
+                    db=db,
+                    clock=clock,
+                    config_service=config_service,
+                ),
+                audit_service=AuditAdapter(db, clock),
+                config_service=config_service,
+            )
+
+        test_app.dependency_overrides[get_payment_service] = (
+            override_service
+        )
+
+        client = TestClient(test_app)
+
+        def agent_balance():
+            entries = (
+                db.query(LedgerEntry)
+                .filter(LedgerEntry.wallet_id == agent_wallet_id)
+                .all()
+            )
+
+            return sum(
+                (entry.available_delta for entry in entries),
+                Decimal("0.00"),
+            )
+
+        response = client.post(
+            "/api/v1/payments/pay",
+            headers={"Idempotency-Key": "real-agent-commission"},
+            json={
+                "customer_id": user_id,
+                "biller_id": biller_id,
+                "service_id": service_id,
+                "customer_inputs": {
+                    "phone_number": "01012345678"
+                },
+                "bill_amount": "100.00",
+                "total_amount": "105.00",
+                "agent_id": agent_id,
+            },
+        )
+
+        assert response.status_code == 201
+
+        payment = response.json()
+
+        assert payment["state"] == "SentToBiller"
+        assert agent_balance() == Decimal("0.00")
+
+        callback_data = {
+            "payment_ref": payment["reference"],
+            "status": "SUCCESS",
+            "biller_ref": "TUN-COMMISSION-01",
+        }
+
+        response = client.post(
+            "/api/v1/payments/callbacks/TOPUP_NET",
+            json=callback_data,
+        )
+
+        assert response.status_code == 200
+        assert response.json()["state"] == "Completed"
+        assert agent_balance() == Decimal("2.00")
+
+        response = client.post(
+            "/api/v1/payments/callbacks/TOPUP_NET",
+            json=callback_data,
+        )
+
+        assert response.status_code == 200
+        assert agent_balance() == Decimal("2.00")
+
+    finally:
+        db.close()
