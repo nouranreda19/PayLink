@@ -262,3 +262,46 @@ def test_promotion_commission(setup):
     )
 
     assert commission == Decimal("0.00")
+
+def test_commission_uses_configured_rate(setup, monkeypatch):
+    _, fee_service, _, _ = setup
+
+    monkeypatch.setenv("AGENT_COMMISSION_RATE", "0.30")
+
+    commission = fee_service.calculate_commission(
+        Decimal("10.00"), True
+    )
+
+    assert commission == Decimal("3.00")
+
+
+def test_commission_rounding(setup):
+    _, fee_service, _, _ = setup
+
+    commission = fee_service.calculate_commission(
+        Decimal("2.51"), True
+    )
+
+    assert commission == Decimal("1.01")
+
+
+def test_customer_commission_with_custom_rate(setup, monkeypatch):
+    _, fee_service, _, _ = setup
+
+    monkeypatch.setenv("AGENT_COMMISSION_RATE", "0.50")
+
+    commission = fee_service.calculate_commission(
+        Decimal("10.00"), False
+    )
+
+    assert commission == Decimal("0.00")
+
+
+def test_commission_with_large_fee(setup):
+    _, fee_service, _, _ = setup
+
+    commission = fee_service.calculate_commission(
+        Decimal("250.00"), True
+    )
+
+    assert commission == Decimal("100.00")
