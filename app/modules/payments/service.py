@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 import json
 import uuid
 from datetime import timedelta
@@ -71,8 +71,10 @@ class PaymentService:
             text("SELECT id FROM wallets WHERE user_id = :uid"),
             {"uid": user_id},
         ).first()
+
         if row is None:
             raise WalletNotFoundError(f"Wallet for user '{user_id}' not found.")
+
         return UUID(str(row[0]))
 
     def inquire_bill(self, req: InquiryRequest) -> InquiryResponse:
@@ -87,11 +89,13 @@ class PaymentService:
             service_code=info.service_code,
             input_fields=req.input_fields,
         )
+
         service_fee = self.fee_port.calculate_fee(
             biller_id=UUID(req.biller_id),
             service_id=UUID(req.service_id),
             bill_amount=inquiry_result.bill_amount,
         )
+
         total_amount = inquiry_result.bill_amount + service_fee
 
         return InquiryResponse(
@@ -125,9 +129,24 @@ class PaymentService:
                     changed_at=record.timestamp,
                 )
             )
+
         payment.state = lifecycle.status.value
         payment.updated_at = self.clock.now()
         lifecycle.history.clear()
+
+    @staticmethod
+    def _get_payment_actor(payment: Payment) -> AuditActor:
+        """Return the customer or agent who initiated the payment."""
+        if payment.agent_id:
+            return AuditActor(
+                actor_id=payment.agent_id,
+                actor_role="AGENT",
+            )
+
+        return AuditActor(
+            actor_id=payment.customer_id,
+            actor_role="CUSTOMER",
+        )
 
     def _audit(
         self,
@@ -138,15 +157,21 @@ class PaymentService:
     ) -> None:
         if self.audit_service is None:
             return
-        actor_id = payment.agent_id or payment.customer_id
-        actor_role = "AGENT" if payment.agent_id else "CUSTOMER"
+
         self.audit_service.record(
-            actor=AuditActor(actor_id=actor_id, actor_role=actor_role),
+            actor=self._get_payment_actor(payment),
             action=action,
-            entity_ref=AuditEntityRef(entity_type="PAYMENT", entity_id=UUID(payment.id)),
+            entity_ref=AuditEntityRef(
+                entity_type="PAYMENT",
+                entity_id=UUID(payment.id),
+            ),
             amount=amount,
             reason=reason,
-            metadata={"reference": payment.reference, "state": payment.state},
+            metadata={
+                "reference": payment.reference,
+                "state": payment.state,
+                "executed_by": "SYSTEM",
+            },
         )
 
     def get_callback_timeout(self) -> timedelta:
@@ -156,22 +181,35 @@ class PaymentService:
                 return timedelta(seconds=cfg.async_callback_timeout_seconds)
             except ValueError:
                 pass
+
         return self.CALLBACK_TIMEOUT
 
-    def _validate_single_payment_limits(self, total_amount: Decimal) -> None:
+    def _validate_single_payment_limits(
+        self,
+        total_amount: Decimal,
+    ) -> None:
         if self.config_service is None:
             return
+
         try:
             cfg = self.config_service.get_config()
         except ValueError:
             return
-        if total_amount < cfg.min_single_payment or total_amount > cfg.max_single_payment:
+
+        if (
+            total_amount < cfg.min_single_payment
+            or total_amount > cfg.max_single_payment
+        ):
             raise AmountMismatchError(
                 f"Payment total {total_amount} must be between "
                 f"{cfg.min_single_payment} and {cfg.max_single_payment}."
             )
 
-    def pay_bill(self, idempotency_key: str, req: PayBillRequest) -> PaymentResponse:
+    def pay_bill(
+        self,
+        idempotency_key: str,
+        req: PayBillRequest,
+    ) -> PaymentResponse:
         now = self.clock.now()
         req_hash = self._hash_request(req)
 
@@ -180,11 +218,13 @@ class PaymentService:
             .filter(Payment.idempotency_key == idempotency_key)
             .one_or_none()
         )
+
         if existing_payment is not None:
             if existing_payment.request_hash != req_hash:
                 raise IdempotencyConflictError(
                     "Idempotency-Key was already used with a different request payload."
                 )
+
             return self._to_payment_response(existing_payment)
 
         info = self.catalog_port.validate_and_get_service(
@@ -194,29 +234,38 @@ class PaymentService:
         )
 
         is_agent = req.agent_id is not None
+
         service_fee = self.fee_port.calculate_fee(
             biller_id=UUID(req.biller_id),
             service_id=UUID(req.service_id),
             bill_amount=req.bill_amount,
         )
+
         agent_commission = self.fee_port.calculate_commission(
             fee_amount=service_fee,
             is_agent=is_agent,
         )
+
         expected_total = req.bill_amount + service_fee
+
         if req.total_amount != expected_total:
             raise AmountMismatchError(
                 f"Expected payment total {expected_total}, got {req.total_amount}."
             )
+
         self._validate_single_payment_limits(expected_total)
 
         customer_wallet_id = self._resolve_wallet_id(req.customer_id)
+
         if req.agent_id:
             self._resolve_wallet_id(req.agent_id)
 
         actor_role = "AGENT" if req.agent_id else "CUSTOMER"
         payment_ref = f"PAY-{uuid.uuid4().hex[:12].upper()}"
-        lifecycle = PaymentLifecycle(payment_ref=payment_ref, clock=self.clock)
+        lifecycle = PaymentLifecycle(
+            payment_ref=payment_ref,
+            clock=self.clock,
+        )
 
         payment = Payment(
             id=str(uuid.uuid4()),
@@ -236,6 +285,7 @@ class PaymentService:
             created_at=now,
             updated_at=now,
         )
+
         self.db.add(payment)
         self.db.flush()
 
@@ -256,11 +306,25 @@ class PaymentService:
             customer_id=UUID(req.customer_id),
             total_amount=expected_total,
         )
+
         if not fraud_result.passed:
             payment.failure_reason = fraud_result.reason or "Rejected by fraud rules"
+
             lifecycle.reject(reason=payment.failure_reason)
-            self._persist_transitions(payment, lifecycle, triggered_by="FRAUD_ENGINE")
-            self._audit(payment, "PAYMENT_REJECTED", expected_total, payment.failure_reason)
+
+            self._persist_transitions(
+                payment,
+                lifecycle,
+                triggered_by="FRAUD_ENGINE",
+            )
+
+            self._audit(
+                payment,
+                "PAYMENT_REJECTED",
+                expected_total,
+                payment.failure_reason,
+            )
+
             self.db.commit()
             return self._to_payment_response(payment)
 
@@ -269,14 +333,28 @@ class PaymentService:
             wallet_id=customer_wallet_id,
             amount=expected_total,
             payment_ref=payment.reference,
+            actor=self._get_payment_actor(payment),
         )
+
         lifecycle.hold_funds(reason="Wallet funds reserved")
-        self._persist_transitions(payment, lifecycle, triggered_by="SYSTEM")
+
+        self._persist_transitions(
+            payment,
+            lifecycle,
+            triggered_by="SYSTEM",
+        )
+
         self.db.commit()
 
         # 3. Dispatch to biller (FundsHeld -> SentToBiller)
         lifecycle.send_to_biller(reason="Dispatching payment to biller gateway")
-        self._persist_transitions(payment, lifecycle, triggered_by="SYSTEM")
+
+        self._persist_transitions(
+            payment,
+            lifecycle,
+            triggered_by="SYSTEM",
+        )
+
         self.db.commit()
 
         biller_res = self.biller_port.pay(
@@ -289,11 +367,18 @@ class PaymentService:
 
         # 4. Handle outcome: CONFIRMED | ACCEPTED | REFUSED | TIMEOUT
         if biller_res.status == BillerPayStatus.CONFIRMED:
-            self._complete_payment(payment, lifecycle, "Biller confirmed payment", "BILLER_SYNC")
+            self._complete_payment(
+                payment,
+                lifecycle,
+                "Biller confirmed payment",
+                "BILLER_SYNC",
+            )
+
         elif biller_res.status == BillerPayStatus.ACCEPTED:
             # Async biller (TopUpNet) stays in SentToBiller awaiting callback
             payment.updated_at = self.clock.now()
             self.db.commit()
+
         elif biller_res.status == BillerPayStatus.REFUSED:
             self._fail_and_refund_payment(
                 payment,
@@ -301,10 +386,18 @@ class PaymentService:
                 biller_res.reason or "Biller refused payment",
                 "BILLER_SYNC",
             )
+
         else:  # TIMEOUT
             payment.unknown_since = self.clock.now()
+
             lifecycle.timeout(reason=biller_res.reason or "Biller gateway timeout")
-            self._persist_transitions(payment, lifecycle, triggered_by="SYSTEM")
+
+            self._persist_transitions(
+                payment,
+                lifecycle,
+                triggered_by="SYSTEM",
+            )
+
             self.db.commit()
 
         return self._to_payment_response(payment)
@@ -317,20 +410,40 @@ class PaymentService:
         triggered_by: str,
     ) -> None:
         customer_wallet_id = self._resolve_wallet_id(payment.customer_id)
+
         self.wallet_port.capture(
             wallet_id=customer_wallet_id,
             payment_ref=payment.reference,
+            actor=self._get_payment_actor(payment),
         )
+
         if payment.agent_id and payment.agent_commission > Decimal("0.00"):
             agent_wallet_id = self._resolve_wallet_id(payment.agent_id)
+
             self.wallet_port.credit(
                 wallet_id=agent_wallet_id,
                 amount=payment.agent_commission,
                 reason=f"Agent commission for {payment.reference}",
+                payment_ref=payment.reference,
+                entry_type="COMMISSION_CREDIT",
+                actor=self._get_payment_actor(payment),
             )
+
         lifecycle.confirm(reason=reason)
-        self._persist_transitions(payment, lifecycle, triggered_by=triggered_by)
-        self._audit(payment, "PAYMENT_COMPLETED", payment.total_amount, reason)
+
+        self._persist_transitions(
+            payment,
+            lifecycle,
+            triggered_by=triggered_by,
+        )
+
+        self._audit(
+            payment,
+            "PAYMENT_COMPLETED",
+            payment.total_amount,
+            reason,
+        )
+
         self.db.commit()
 
     def _fail_and_refund_payment(
@@ -342,19 +455,43 @@ class PaymentService:
     ) -> None:
         customer_wallet_id = self._resolve_wallet_id(payment.customer_id)
         payment.failure_reason = reason
+
         lifecycle.refuse(reason=reason)
+
         self.wallet_port.release(
             wallet_id=customer_wallet_id,
             payment_ref=payment.reference,
             reason=reason,
+            actor=self._get_payment_actor(payment),
         )
-        lifecycle.release_hold(reason="Auto-refunded held wallet funds after biller failure")
-        self._persist_transitions(payment, lifecycle, triggered_by=triggered_by)
-        self._audit(payment, "PAYMENT_REFUNDED", payment.total_amount, reason)
+
+        lifecycle.release_hold(
+            reason="Auto-refunded held wallet funds after biller failure"
+        )
+
+        self._persist_transitions(
+            payment,
+            lifecycle,
+            triggered_by=triggered_by,
+        )
+
+        self._audit(
+            payment,
+            "PAYMENT_REFUNDED",
+            payment.total_amount,
+            reason,
+        )
+
         self.db.commit()
 
-    def get_payment_detail(self, reference: str) -> SupportPaymentDetailResponse:
-        payment = self.db.query(Payment).filter(Payment.reference == reference).one_or_none()
+    def get_payment_detail(
+        self,
+        reference: str,
+    ) -> SupportPaymentDetailResponse:
+        payment = (
+            self.db.query(Payment).filter(Payment.reference == reference).one_or_none()
+        )
+
         if payment is None:
             raise PaymentNotFoundError(f"Payment '{reference}' not found.")
 
@@ -372,7 +509,6 @@ class PaymentService:
             biller_id=payment.biller_id,
             service_id=payment.service_id,
             retry_count=payment.retry_count,
-            unknown_since=payment.unknown_since,
             state_history=[
                 StateHistoryItem(
                     from_state=h.from_state,
@@ -385,7 +521,10 @@ class PaymentService:
             ],
         )
 
-    def _to_payment_response(self, payment: Payment) -> PaymentResponse:
+    def _to_payment_response(
+        self,
+        payment: Payment,
+    ) -> PaymentResponse:
         return PaymentResponse(
             reference=payment.reference,
             state=payment.state,

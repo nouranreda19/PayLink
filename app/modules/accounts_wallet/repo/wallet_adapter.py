@@ -1,4 +1,3 @@
-
 from decimal import Decimal
 from uuid import UUID
 
@@ -42,6 +41,8 @@ class WalletAdapter:
         wallet_id: UUID,
         amount: Decimal,
         payment_ref: str,
+        *,
+        actor: AuditActor,
     ) -> None:
         self._validate_amount(amount)
 
@@ -61,16 +62,12 @@ class WalletAdapter:
         )
 
         if existing_entries:
-            raise HoldAlreadyFinalizedError(
-                "A hold already exists for this payment."
-            )
+            raise HoldAlreadyFinalizedError("A hold already exists for this payment.")
 
         balances = self._calculate_wallet_balances(wallet_id)
 
         if balances.available < amount:
-            raise InsufficientFundsError(
-                "Insufficient wallet balance."
-            )
+            raise InsufficientFundsError("Insufficient wallet balance.")
 
         entry = self.repository.add_ledger_entry(
             wallet_id=wallet_id,
@@ -87,12 +84,15 @@ class WalletAdapter:
             action="LEDGER_HOLD",
             amount=amount,
             reason=entry.reason,
+            actor=actor,
         )
 
     def capture(
         self,
         wallet_id: UUID,
         payment_ref: str,
+        *,
+        actor: AuditActor,
     ) -> None:
         wallet = self.repository.get_wallet_for_update(wallet_id)
 
@@ -115,9 +115,7 @@ class WalletAdapter:
             raise HoldNotFoundError("Payment hold not found.")
 
         if held_amount <= Decimal("0.00"):
-            raise HoldAlreadyFinalizedError(
-                "Payment hold is already finalized."
-            )
+            raise HoldAlreadyFinalizedError("Payment hold is already finalized.")
 
         entry = self.repository.add_ledger_entry(
             wallet_id=wallet_id,
@@ -134,6 +132,7 @@ class WalletAdapter:
             action="LEDGER_CAPTURE",
             amount=held_amount,
             reason=entry.reason,
+            actor=actor,
         )
 
     def release(
@@ -141,6 +140,8 @@ class WalletAdapter:
         wallet_id: UUID,
         payment_ref: str,
         reason: str,
+        *,
+        actor: AuditActor,
     ) -> None:
         wallet = self.repository.get_wallet_for_update(wallet_id)
 
@@ -163,9 +164,7 @@ class WalletAdapter:
             raise HoldNotFoundError("Payment hold not found.")
 
         if held_amount <= Decimal("0.00"):
-            raise HoldAlreadyFinalizedError(
-                "Payment hold is already finalized."
-            )
+            raise HoldAlreadyFinalizedError("Payment hold is already finalized.")
 
         entry = self.repository.add_ledger_entry(
             wallet_id=wallet_id,
@@ -182,6 +181,7 @@ class WalletAdapter:
             action="LEDGER_RELEASE",
             amount=held_amount,
             reason=reason,
+            actor=actor,
         )
 
     def credit(
@@ -189,6 +189,10 @@ class WalletAdapter:
         wallet_id: UUID,
         amount: Decimal,
         reason: str,
+        payment_ref: str | None = None,
+        *,
+        entry_type: str,
+        actor: AuditActor,
     ) -> None:
         self._validate_amount(amount)
 
@@ -197,20 +201,32 @@ class WalletAdapter:
         if wallet is None:
             raise WalletNotFoundError("Wallet not found.")
 
+        payment_id = None
+
+        if payment_ref is not None:
+            payment = self.repository.get_payment_by_reference(payment_ref)
+
+            if payment is None:
+                raise WalletError("Payment not found.")
+
+            payment_id = payment.id
+
         entry = self.repository.add_ledger_entry(
             wallet_id=wallet_id,
-            entry_type="CREDIT",
+            entry_type=entry_type,
             available_delta=amount,
             held_delta=Decimal("0.00"),
             reason=reason,
             created_at=self.clock.now(),
+            payment_id=payment_id,
         )
 
         self._record_ledger_audit(
             entry=entry,
-            action="LEDGER_CREDIT",
+            action=f"LEDGER_{entry_type}",
             amount=amount,
             reason=reason,
+            actor=actor,
         )
 
     def get_balances(self, wallet_id: UUID) -> WalletBalances:
@@ -244,12 +260,10 @@ class WalletAdapter:
         action: str,
         amount: Decimal,
         reason: str,
+        actor: AuditActor,
     ) -> None:
         self.audit_service.record(
-            actor=AuditActor(
-                actor_id="SYSTEM",
-                actor_role="SYSTEM",
-            ),
+            actor=actor,
             action=action,
             entity_ref=AuditEntityRef(
                 entity_type="LEDGER_ENTRY",
@@ -261,6 +275,7 @@ class WalletAdapter:
                 "wallet_id": entry.wallet_id,
                 "ledger_entry_type": entry.entry_type,
                 "payment_id": entry.payment_id,
+                "executed_by": "SYSTEM",
             },
         )
 
@@ -290,6 +305,4 @@ class WalletAdapter:
     @staticmethod
     def _validate_amount(amount: Decimal) -> None:
         if not amount.is_finite() or amount <= Decimal("0.00"):
-            raise WalletError(
-                "Amount must be a positive finite Decimal."
-            )
+            raise WalletError("Amount must be a positive finite Decimal.")

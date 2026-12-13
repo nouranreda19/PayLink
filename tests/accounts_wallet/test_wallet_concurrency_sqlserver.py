@@ -1,10 +1,10 @@
-
 import threading
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
@@ -14,21 +14,28 @@ from app.modules.biller_catalog.models import Biller, BillerService
 from app.modules.payments.models import Payment
 from app.shared.clock import FakeClock
 from app.shared.database import Base, engine
+from app.shared.ports.audit_service import AuditActor
 from app.shared.ports.wallet_port import InsufficientFundsError
 
 EXPECTED_DATABASE = "PayLink_WalletConcurrencyTest"
 
 
 def test_two_concurrent_holds_cannot_overdraw_wallet():
-    # Safety guard: never run this test against the project database.
-    assert engine.url.database == EXPECTED_DATABASE
+    # Never run this test against the project database.
+    if engine.url.database != EXPECTED_DATABASE:
+        pytest.skip(
+            f"Requires dedicated database {EXPECTED_DATABASE}; "
+            f"configured database is {engine.url.database!r}."
+        )
 
     with engine.connect() as connection:
-        actual_database = connection.execute(
-            text("SELECT DB_NAME()")
-        ).scalar_one()
+        actual_database = connection.execute(text("SELECT DB_NAME()")).scalar_one()
 
-    assert actual_database == EXPECTED_DATABASE
+    if actual_database != EXPECTED_DATABASE:
+        pytest.skip(
+            f"Connected to {actual_database!r} instead of {EXPECTED_DATABASE!r}."
+        )
+
     Base.metadata.create_all(bind=engine)
 
     SessionLocal = sessionmaker(
@@ -40,6 +47,7 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
     now = datetime.now(UTC)
 
     user_id = str(uuid4())
+    actor = AuditActor(actor_id=user_id, actor_role="CUSTOMER")
     wallet_id = uuid4()
     biller_id = str(uuid4())
     service_id = str(uuid4())
@@ -135,6 +143,8 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
             wallet_id,
             Decimal("100.00"),
             "Initial concurrency test credit",
+            entry_type="TOP_UP",
+            actor=actor,
         )
 
         setup_db.commit()
@@ -158,9 +168,7 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
         db = SessionLocal()
 
         try:
-            session_ids["first"] = db.execute(
-                text("SELECT @@SPID")
-            ).scalar_one()
+            session_ids["first"] = db.execute(text("SELECT @@SPID")).scalar_one()
 
             adapter = WalletAdapter(db, FakeClock(now))
 
@@ -168,14 +176,13 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
                 wallet_id,
                 Decimal("80.00"),
                 payment_refs[0],
+                actor=actor,
             )
 
             first_hold_done.set()
 
             if not allow_first_commit.wait(timeout=15):
-                raise TimeoutError(
-                    "First transaction was not released"
-                )
+                raise TimeoutError("First transaction was not released")
 
             db.commit()
             outcomes.append("first_success")
@@ -191,15 +198,11 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
         db = SessionLocal()
 
         try:
-            session_ids["second"] = db.execute(
-                text("SELECT @@SPID")
-            ).scalar_one()
+            session_ids["second"] = db.execute(text("SELECT @@SPID")).scalar_one()
 
             adapter = WalletAdapter(db, FakeClock(now))
 
-            original_get_wallet = (
-                adapter.repository.get_wallet_for_update
-            )
+            original_get_wallet = adapter.repository.get_wallet_for_update
 
             def signal_before_lock(requested_wallet_id):
                 second_started.set()
@@ -211,6 +214,7 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
                 wallet_id,
                 Decimal("80.00"),
                 payment_refs[1],
+                actor=actor,
             )
 
             db.commit()
@@ -250,21 +254,24 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
 
         while time.monotonic() < deadline:
             with engine.connect() as monitor_db:
-                lock_wait = monitor_db.execute(
-                    text("""
+                lock_wait = (
+                    monitor_db.execute(
+                        text("""
                         SELECT wait_type, blocking_session_id
                         FROM sys.dm_exec_requests
                         WHERE session_id = :session_id
                     """),
-                    {"session_id": session_ids["second"]},
-                ).mappings().first()
+                        {"session_id": session_ids["second"]},
+                    )
+                    .mappings()
+                    .first()
+                )
 
             if (
                 lock_wait is not None
                 and lock_wait["wait_type"] is not None
                 and lock_wait["wait_type"].startswith("LCK_M_")
-                and lock_wait["blocking_session_id"]
-                == session_ids["first"]
+                and lock_wait["blocking_session_id"] == session_ids["first"]
             ):
                 break
 
@@ -274,12 +281,9 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
             "Second SQL Server session was not found in active requests"
         )
 
-        assert (
-            lock_wait["wait_type"] is not None
-            and lock_wait["wait_type"].startswith("LCK_M_")
-        ), (
-            f"Second transaction was not waiting for a lock: {lock_wait}"
-        )
+        assert lock_wait["wait_type"] is not None and lock_wait["wait_type"].startswith(
+            "LCK_M_"
+        ), f"Second transaction was not waiting for a lock: {lock_wait}"
 
         assert lock_wait["blocking_session_id"] == session_ids["first"], (
             f"Unexpected blocking session: {lock_wait}"
@@ -298,11 +302,7 @@ def test_two_concurrent_holds_cannot_overdraw_wallet():
 
     assert errors == []
 
-    assert (
-        outcomes.count("first_success")
-        + outcomes.count("second_success")
-        == 1
-    )
+    assert outcomes.count("first_success") + outcomes.count("second_success") == 1
 
     assert outcomes.count("second_rejected") == 1
 

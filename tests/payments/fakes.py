@@ -1,4 +1,4 @@
-﻿from collections.abc import Mapping
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -74,38 +74,124 @@ class FakeWalletPort(WalletPort):
         self.balances: dict[UUID, Decimal] = {}
         self.held: dict[UUID, Decimal] = {}
         self._holds: dict[str, tuple[UUID, Decimal, str]] = {}
+        self.credit_calls: list[dict[str, Any]] = []
+        self.actor_calls: list[dict[str, Any]] = []
 
-    def hold(self, wallet_id: UUID, amount: Decimal, payment_ref: str) -> None:
+    def hold(
+        self,
+        wallet_id: UUID,
+        amount: Decimal,
+        payment_ref: str,
+        *,
+        actor: AuditActor,
+    ) -> None:
+        self.actor_calls.append(
+            {
+                "operation": "hold",
+                "wallet_id": wallet_id,
+                "payment_ref": payment_ref,
+                "actor": actor,
+            }
+        )
+
         if wallet_id not in self.balances:
             raise WalletNotFoundError(f"Wallet {wallet_id} not found")
+
         if self.balances[wallet_id] < amount:
             raise InsufficientFundsError("Insufficient wallet balance")
+
         self.balances[wallet_id] -= amount
         self.held[wallet_id] = self.held.get(wallet_id, Decimal("0.00")) + amount
         self._holds[payment_ref] = (wallet_id, amount, "ACTIVE")
 
-    def capture(self, wallet_id: UUID, payment_ref: str) -> None:
+    def capture(
+        self,
+        wallet_id: UUID,
+        payment_ref: str,
+        *,
+        actor: AuditActor,
+    ) -> None:
+        self.actor_calls.append(
+            {
+                "operation": "capture",
+                "wallet_id": wallet_id,
+                "payment_ref": payment_ref,
+                "actor": actor,
+            }
+        )
+
         if payment_ref not in self._holds:
             raise HoldNotFoundError(f"Hold {payment_ref} not found")
+
         w_id, amount, status = self._holds[payment_ref]
+
         if status != "ACTIVE":
             raise HoldAlreadyFinalizedError(f"Hold {payment_ref} already finalized")
+
         self.held[w_id] -= amount
         self._holds[payment_ref] = (w_id, amount, "CAPTURED")
 
-    def release(self, wallet_id: UUID, payment_ref: str, reason: str) -> None:
+    def release(
+        self,
+        wallet_id: UUID,
+        payment_ref: str,
+        reason: str,
+        *,
+        actor: AuditActor,
+    ) -> None:
+        self.actor_calls.append(
+            {
+                "operation": "release",
+                "wallet_id": wallet_id,
+                "payment_ref": payment_ref,
+                "actor": actor,
+            }
+        )
+
         if payment_ref not in self._holds:
             raise HoldNotFoundError(f"Hold {payment_ref} not found")
+
         w_id, amount, status = self._holds[payment_ref]
+
         if status != "ACTIVE":
             raise HoldAlreadyFinalizedError(f"Hold {payment_ref} already finalized")
+
         self.held[w_id] -= amount
         self.balances[w_id] += amount
         self._holds[payment_ref] = (w_id, amount, "RELEASED")
 
-    def credit(self, wallet_id: UUID, amount: Decimal, reason: str) -> None:
+    def credit(
+        self,
+        wallet_id: UUID,
+        amount: Decimal,
+        reason: str,
+        payment_ref: str | None = None,
+        *,
+        entry_type: str,
+        actor: AuditActor,
+    ) -> None:
+        self.actor_calls.append(
+            {
+                "operation": "credit",
+                "wallet_id": wallet_id,
+                "payment_ref": payment_ref,
+                "actor": actor,
+            }
+        )
+
+        self.credit_calls.append(
+            {
+                "wallet_id": wallet_id,
+                "amount": amount,
+                "reason": reason,
+                "payment_ref": payment_ref,
+                "entry_type": entry_type,
+            }
+        )
+
         if wallet_id not in self.balances:
             self.balances[wallet_id] = Decimal("0.00")
+
         self.balances[wallet_id] += amount
 
     def get_balances(self, wallet_id: UUID) -> WalletBalances:
@@ -156,17 +242,25 @@ class FakeBillerPort(BillerPort):
         return BillerPayResult(
             status=self.next_pay_status,
             biller_ref=self.next_biller_ref
-            if self.next_pay_status in (BillerPayStatus.CONFIRMED, BillerPayStatus.ACCEPTED)
+            if self.next_pay_status
+            in (
+                BillerPayStatus.CONFIRMED,
+                BillerPayStatus.ACCEPTED,
+            )
             else None,
             reason=self.next_reason,
             raw_response={"status": self.next_pay_status.value},
         )
 
     def query_status(self, biller_code: str, payment_ref: str) -> BillerPayResult:
-        self.query_calls.append({"biller_code": biller_code, "payment_ref": payment_ref})
+        self.query_calls.append(
+            {"biller_code": biller_code, "payment_ref": payment_ref}
+        )
         return BillerPayResult(
             status=self.next_query_status,
-            biller_ref=self.next_biller_ref if self.next_query_status == BillerPayStatus.CONFIRMED else None,
+            biller_ref=self.next_biller_ref
+            if self.next_query_status == BillerPayStatus.CONFIRMED
+            else None,
             reason=self.next_reason,
             raw_response={"status": self.next_query_status.value},
         )
@@ -230,5 +324,7 @@ class FakeFraudPort(FraudPort):
     ) -> FraudCheckResult:
         return FraudCheckResult(
             passed=self.passed,
-            reason=None if self.passed else (self.reason or "Fraud check blocked transaction"),
+            reason=None
+            if self.passed
+            else (self.reason or "Fraud check blocked transaction"),
         )

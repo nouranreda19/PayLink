@@ -1,5 +1,4 @@
-﻿
-from decimal import Decimal
+﻿from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -162,6 +161,19 @@ def test_pay_bill_happy_path_and_agent_commission(wiring):
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("395.00")
     assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
     assert wallet.balances[UUID(AGENT_WALLET_ID)] == Decimal("1.00")
+
+    assert len(wallet.credit_calls) == 1
+
+    commission_call = wallet.credit_calls[0]
+
+    assert commission_call["wallet_id"] == UUID(AGENT_WALLET_ID)
+    assert commission_call["amount"] == payment.agent_commission
+    assert commission_call["reason"] == (
+        f"Agent commission for {payment.reference}"
+    )
+    assert commission_call["payment_ref"] == payment.reference
+    assert commission_call["entry_type"] == "COMMISSION_CREDIT"
+
 
     assert len(audit.records) == 1
 

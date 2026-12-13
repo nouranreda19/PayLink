@@ -53,14 +53,20 @@ def inquire_bill(
     try:
         return service.inquire_bill(req)
     except CatalogValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        )
     except BillerUnavailableError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        )
     except BillerError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
 
 
-@router.post("/pay", response_model=PaymentResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/pay", response_model=PaymentResponse, status_code=status.HTTP_201_CREATED
+)
 def pay_bill(
     req: PayBillRequest,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
@@ -76,11 +82,15 @@ def pay_bill(
     except IdempotencyConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except (CatalogValidationError, AmountMismatchError) as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        )
     except WalletNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except InsufficientFundsError as exc:
-        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc)
+        )
 
 
 @router.post("/callbacks/{biller_code}", response_model=PaymentResponse)
