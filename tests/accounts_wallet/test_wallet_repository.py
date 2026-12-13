@@ -1,4 +1,3 @@
-
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -64,10 +63,10 @@ def test_wallet_balance_is_calculated_from_ledger_entries(db_session):
         [
             LedgerEntry(
                 wallet_id=wallet.id,
-                entry_type="CREDIT",
+                entry_type="TOP_UP",
                 available_delta=Decimal("500.00"),
                 held_delta=Decimal("0.00"),
-                reason="Initial credit",
+                reason="Initial top-up",
                 created_at=now,
             ),
             LedgerEntry(
@@ -101,7 +100,7 @@ def test_wallet_balance_is_calculated_from_ledger_entries(db_session):
     assert balances.held == Decimal("100.00")
 
 
-def test_wallet_balance_sums_all_ledger_entries(db_session):
+def test_wallet_balance_sums_all_ledger_entries():
     entries = [
         DomainLedgerEntry(
             available_delta=Decimal("500.00"),

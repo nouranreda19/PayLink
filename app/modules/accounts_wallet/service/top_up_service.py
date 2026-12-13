@@ -1,4 +1,3 @@
-
 from decimal import Decimal
 from uuid import UUID
 
@@ -53,6 +52,8 @@ class TopUpService:
                 wallet_id=wallet_id,
                 amount=amount,
                 reason=reason,
+                entry_type="TOP_UP",
+                actor=actor,
             )
 
             self.audit_service.record(

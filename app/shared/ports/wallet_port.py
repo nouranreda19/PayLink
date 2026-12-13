@@ -3,9 +3,13 @@ from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
+from app.shared.ports.audit_service import AuditActor
+
 
 @dataclass(frozen=True, slots=True)
 class WalletBalances:
+    """Calculated wallet balances based on ledger entries."""
+
     available: Decimal
     held: Decimal
 
@@ -31,12 +35,13 @@ class HoldAlreadyFinalizedError(WalletError):
 
 
 class WalletPort(Protocol):
-
     def hold(
         self,
         wallet_id: UUID,
         amount: Decimal,
         payment_ref: str,
+        *,
+        actor: AuditActor,
     ) -> None:
         """Reserve available funds for a payment."""
         ...
@@ -45,6 +50,8 @@ class WalletPort(Protocol):
         self,
         wallet_id: UUID,
         payment_ref: str,
+        *,
+        actor: AuditActor,
     ) -> None:
         """Finalize an existing hold."""
         ...
@@ -54,8 +61,10 @@ class WalletPort(Protocol):
         wallet_id: UUID,
         payment_ref: str,
         reason: str,
+        *,
+        actor: AuditActor,
     ) -> None:
-        """Release a held amount back to available balance."""
+        """Release held funds back to the available balance."""
         ...
 
     def credit(
@@ -63,13 +72,17 @@ class WalletPort(Protocol):
         wallet_id: UUID,
         amount: Decimal,
         reason: str,
+        payment_ref: str | None = None,
+        *,
+        entry_type: str,
+        actor: AuditActor,
     ) -> None:
-        """Add funds to the wallet."""
+        """Add funds using an explicitly classified ledger entry."""
         ...
 
     def get_balances(
         self,
         wallet_id: UUID,
     ) -> WalletBalances:
-        """Return the available and held balances."""
+        """Calculate available and held balances from ledger entries."""
         ...

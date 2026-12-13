@@ -56,6 +56,8 @@ def test_successful_top_up_credits_wallet_and_records_audit():
         wallet_id=wallet_id,
         amount=amount,
         reason="Wallet top-up via CARD",
+        entry_type="TOP_UP",
+        actor=actor,
     )
 
     audit_service.record.assert_called_once()
