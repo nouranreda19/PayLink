@@ -18,6 +18,7 @@ from app.modules.payments.fraud_adapter import ConfigFraudAdapter
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.service import PaymentService
+from app.modules.reconciliation.router import router as reconciliation_router
 from app.shared.clock import SystemClock
 from app.shared.config_router import router as config_router
 from app.shared.config_service import ConfigService
@@ -63,6 +64,7 @@ app.include_router(payments_router)
 app.include_router(catalog_router)
 app.include_router(fees_router)
 app.include_router(config_router)
+app.include_router(reconciliation_router)
 
 
 @app.get("/")
