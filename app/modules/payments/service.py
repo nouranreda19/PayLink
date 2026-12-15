@@ -1,8 +1,10 @@
 import hashlib
 import json
+import threading
 import uuid
 from datetime import timedelta
 from decimal import Decimal
+from typing import ClassVar
 from uuid import UUID
 
 from sqlalchemy import text
@@ -10,10 +12,12 @@ from sqlalchemy.orm import Session
 
 from app.modules.payments.models import Payment, PaymentStateHistory
 from app.modules.payments.schemas import (
+    CallbackLogItem,
     InquiryRequest,
     InquiryResponse,
     PayBillRequest,
     PaymentResponse,
+    PaymentSearchResponse,
     StateHistoryItem,
     SupportPaymentDetailResponse,
 )
@@ -22,10 +26,15 @@ from app.shared.clock import Clock
 from app.shared.config_service import ConfigService
 from app.shared.ports.audit_service import AuditActor, AuditEntityRef, AuditService
 from app.shared.ports.biller_port import BillerPayStatus, BillerPort
-from app.shared.ports.catalog_port import CatalogPort
+from app.shared.ports.catalog_port import CatalogPort, CatalogValidationError
+from app.shared.ports.event_publisher_port import PaymentEventPublisherPort
 from app.shared.ports.fee_port import FeePort
 from app.shared.ports.fraud_port import FraudPort
-from app.shared.ports.wallet_port import WalletNotFoundError, WalletPort
+from app.shared.ports.wallet_port import (
+    InsufficientFundsError,
+    WalletNotFoundError,
+    WalletPort,
+)
 
 
 class AmountMismatchError(Exception):
@@ -44,6 +53,9 @@ class PaymentService:
     IDEMPOTENCY_TTL = timedelta(hours=24)
     CALLBACK_TIMEOUT = timedelta(minutes=15)
 
+    _wallet_locks_guard: ClassVar[threading.Lock] = threading.Lock()
+    _wallet_locks: ClassVar[dict[str, threading.Lock]] = {}
+
     def __init__(
         self,
         db: Session,
@@ -55,6 +67,7 @@ class PaymentService:
         fraud_port: FraudPort,
         audit_service: AuditService | None = None,
         config_service: ConfigService | None = None,
+        event_publisher: PaymentEventPublisherPort | None = None,
     ) -> None:
         self.db = db
         self.clock = clock
@@ -65,6 +78,15 @@ class PaymentService:
         self.fraud_port = fraud_port
         self.audit_service = audit_service
         self.config_service = config_service
+        self.event_publisher = event_publisher
+
+    @classmethod
+    def _get_wallet_lock(cls, wallet_id: UUID) -> threading.Lock:
+        key = str(wallet_id)
+        with cls._wallet_locks_guard:
+            if key not in cls._wallet_locks:
+                cls._wallet_locks[key] = threading.Lock()
+            return cls._wallet_locks[key]
 
     def _resolve_wallet_id(self, user_id: str) -> UUID:
         row = self.db.execute(
@@ -76,6 +98,33 @@ class PaymentService:
             raise WalletNotFoundError(f"Wallet for user '{user_id}' not found.")
 
         return UUID(str(row[0]))
+
+    def _validate_agent(self, agent_id: str) -> None:
+        from sqlalchemy import inspect as sa_inspect
+        from sqlalchemy.exc import SQLAlchemyError
+
+        try:
+            bind = self.db.get_bind()
+            cols = {c["name"] for c in sa_inspect(bind).get_columns("users")}
+            if not {"role", "status"}.issubset(cols):
+                return
+            row = self.db.execute(
+                text("SELECT role, status FROM users WHERE id = :uid"),
+                {"uid": agent_id},
+            ).first()
+        except SQLAlchemyError:
+            return
+
+        if row is not None:
+            role, status = str(row[0]).upper(), str(row[1]).lower()
+            if role != "AGENT":
+                raise CatalogValidationError(
+                    f"User '{agent_id}' is not authorized to act as an agent."
+                )
+            if status != "active":
+                raise CatalogValidationError(
+                    f"Agent account '{agent_id}' is not active."
+                )
 
     def inquire_bill(self, req: InquiryRequest) -> InquiryResponse:
         info = self.catalog_port.validate_and_get_service(
@@ -174,6 +223,30 @@ class PaymentService:
             },
         )
 
+    def _publish_event(self, routing_key: str, payment: Payment) -> None:
+        if self.event_publisher is None:
+            return
+
+        self.event_publisher.publish(
+            routing_key=routing_key,
+            payload={
+                "event_type": routing_key,
+                "payment_id": payment.id,
+                "payment_ref": payment.reference,
+                "customer_id": payment.customer_id,
+                "agent_id": payment.agent_id,
+                "biller_id": payment.biller_id,
+                "service_id": payment.service_id,
+                "bill_amount": str(payment.bill_amount),
+                "service_fee": str(payment.service_fee),
+                "total_amount": str(payment.total_amount),
+                "agent_commission": str(payment.agent_commission),
+                "state": payment.state,
+                "failure_reason": payment.failure_reason,
+                "occurred_at": self.clock.now().isoformat(),
+            },
+        )
+
     def get_callback_timeout(self) -> timedelta:
         if self.config_service is not None:
             try:
@@ -183,6 +256,16 @@ class PaymentService:
                 pass
 
         return self.CALLBACK_TIMEOUT
+
+    def get_idempotency_ttl(self) -> timedelta:
+        if self.config_service is not None:
+            try:
+                cfg = self.config_service.get_config()
+                return timedelta(hours=cfg.idempotency_retention_hours)
+            except ValueError:
+                pass
+
+        return self.IDEMPOTENCY_TTL
 
     def _validate_single_payment_limits(
         self,
@@ -220,12 +303,16 @@ class PaymentService:
         )
 
         if existing_payment is not None:
-            if existing_payment.request_hash != req_hash:
-                raise IdempotencyConflictError(
-                    "Idempotency-Key was already used with a different request payload."
-                )
+            created = existing_payment.created_at
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=now.tzinfo)
+            if now - created <= self.get_idempotency_ttl():
+                if existing_payment.request_hash != req_hash:
+                    raise IdempotencyConflictError(
+                        "Idempotency-Key was already used with a different request payload."
+                    )
 
-            return self._to_payment_response(existing_payment)
+                return self._to_payment_response(existing_payment)
 
         info = self.catalog_port.validate_and_get_service(
             biller_id=UUID(req.biller_id),
@@ -258,6 +345,7 @@ class PaymentService:
         customer_wallet_id = self._resolve_wallet_id(req.customer_id)
 
         if req.agent_id:
+            self._validate_agent(req.agent_id)
             self._resolve_wallet_id(req.agent_id)
 
         actor_role = "AGENT" if req.agent_id else "CUSTOMER"
@@ -301,60 +389,74 @@ class PaymentService:
             )
         )
 
-        # 1. Fraud check (FR-19)
-        fraud_result = self.fraud_port.check(
-            customer_id=UUID(req.customer_id),
-            total_amount=expected_total,
-        )
+        # Atomic critical section per customer wallet for Fraud + Balance Hold (Hard Case #4)
+        wallet_lock = self._get_wallet_lock(customer_wallet_id)
+        with wallet_lock:
+            # 1. Fraud & daily limit check (FR-18, FR-19)
+            fraud_result = self.fraud_port.check(
+                customer_id=UUID(req.customer_id),
+                total_amount=expected_total,
+            )
 
-        if not fraud_result.passed:
-            payment.failure_reason = fraud_result.reason or "Rejected by fraud rules"
+            if not fraud_result.passed:
+                payment.failure_reason = fraud_result.reason or "Rejected by fraud rules"
+                lifecycle.reject(reason=payment.failure_reason)
+                self._persist_transitions(
+                    payment,
+                    lifecycle,
+                    triggered_by="FRAUD_ENGINE",
+                )
+                self._audit(
+                    payment,
+                    "PAYMENT_REJECTED",
+                    expected_total,
+                    payment.failure_reason,
+                )
+                self.db.commit()
+                self._publish_event("payment.failed", payment)
+                return self._to_payment_response(payment)
 
-            lifecycle.reject(reason=payment.failure_reason)
+            # 2. Hold wallet funds atomically (Initiated -> FundsHeld or Rejected on insufficient balance)
+            try:
+                self.wallet_port.hold(
+                    wallet_id=customer_wallet_id,
+                    amount=expected_total,
+                    payment_ref=payment.reference,
+                    actor=self._get_payment_actor(payment),
+                )
+            except InsufficientFundsError as exc:
+                payment.failure_reason = str(exc) or "Insufficient wallet balance"
+                lifecycle.reject(reason=payment.failure_reason)
+                self._persist_transitions(
+                    payment,
+                    lifecycle,
+                    triggered_by="WALLET_GUARD",
+                )
+                self._audit(
+                    payment,
+                    "PAYMENT_REJECTED",
+                    expected_total,
+                    payment.failure_reason,
+                )
+                self.db.commit()
+                self._publish_event("payment.failed", payment)
+                return self._to_payment_response(payment)
 
+            lifecycle.hold_funds(reason="Wallet funds reserved")
             self._persist_transitions(
                 payment,
                 lifecycle,
-                triggered_by="FRAUD_ENGINE",
+                triggered_by="SYSTEM",
             )
-
-            self._audit(
-                payment,
-                "PAYMENT_REJECTED",
-                expected_total,
-                payment.failure_reason,
-            )
-
             self.db.commit()
-            return self._to_payment_response(payment)
-
-        # 2. Hold wallet funds (Initiated -> FundsHeld)
-        self.wallet_port.hold(
-            wallet_id=customer_wallet_id,
-            amount=expected_total,
-            payment_ref=payment.reference,
-            actor=self._get_payment_actor(payment),
-        )
-
-        lifecycle.hold_funds(reason="Wallet funds reserved")
-
-        self._persist_transitions(
-            payment,
-            lifecycle,
-            triggered_by="SYSTEM",
-        )
-
-        self.db.commit()
 
         # 3. Dispatch to biller (FundsHeld -> SentToBiller)
         lifecycle.send_to_biller(reason="Dispatching payment to biller gateway")
-
         self._persist_transitions(
             payment,
             lifecycle,
             triggered_by="SYSTEM",
         )
-
         self.db.commit()
 
         biller_res = self.biller_port.pay(
@@ -389,15 +491,12 @@ class PaymentService:
 
         else:  # TIMEOUT
             payment.unknown_since = self.clock.now()
-
             lifecycle.timeout(reason=biller_res.reason or "Biller gateway timeout")
-
             self._persist_transitions(
                 payment,
                 lifecycle,
                 triggered_by="SYSTEM",
             )
-
             self.db.commit()
 
         return self._to_payment_response(payment)
@@ -445,6 +544,7 @@ class PaymentService:
         )
 
         self.db.commit()
+        self._publish_event("payment.completed", payment)
 
     def _fail_and_refund_payment(
         self,
@@ -483,6 +583,38 @@ class PaymentService:
         )
 
         self.db.commit()
+        self._publish_event("payment.failed", payment)
+
+    def search_payments(
+        self,
+        reference: str | None = None,
+        customer_id: str | None = None,
+        agent_id: str | None = None,
+        state: str | None = None,
+        limit: int = 50,
+    ) -> PaymentSearchResponse:
+        query = self.db.query(Payment)
+
+        if reference:
+            query = query.filter(Payment.reference.ilike(f"%{reference.strip()}%"))
+        if customer_id:
+            query = query.filter(Payment.customer_id == customer_id.strip())
+        if agent_id:
+            query = query.filter(Payment.agent_id == agent_id.strip())
+        if state:
+            query = query.filter(Payment.state == state.strip())
+
+        total = query.count()
+        rows = (
+            query.order_by(Payment.created_at.desc())
+            .limit(max(1, min(limit, 200)))
+            .all()
+        )
+
+        return PaymentSearchResponse(
+            total=total,
+            items=[self._to_payment_response(p) for p in rows],
+        )
 
     def get_payment_detail(
         self,
@@ -494,6 +626,17 @@ class PaymentService:
 
         if payment is None:
             raise PaymentNotFoundError(f"Payment '{reference}' not found.")
+
+        callbacks = [
+            CallbackLogItem(
+                external_ref=cb.external_ref,
+                raw_status=cb.raw_status,
+                is_duplicate=cb.is_duplicate,
+                is_conflicting=cb.is_conflicting,
+                received_at=cb.received_at,
+            )
+            for cb in payment.callbacks
+        ]
 
         return SupportPaymentDetailResponse(
             reference=payment.reference,
@@ -508,7 +651,10 @@ class PaymentService:
             agent_id=payment.agent_id,
             biller_id=payment.biller_id,
             service_id=payment.service_id,
+            customer_inputs=payment.customer_inputs or {},
             retry_count=payment.retry_count,
+            unknown_since=payment.unknown_since,
+            has_conflicting_callback=any(cb.is_conflicting for cb in callbacks),
             state_history=[
                 StateHistoryItem(
                     from_state=h.from_state,
@@ -519,6 +665,7 @@ class PaymentService:
                 )
                 for h in payment.state_history
             ],
+            callbacks=callbacks,
         )
 
     def _to_payment_response(

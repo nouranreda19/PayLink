@@ -119,7 +119,8 @@ class HandleBillerCallbackCommand(PaymentCommand):
             if self.external_ref
         ) or is_terminal
         is_conflicting = (
-            payment.state == PaymentStatus.COMPLETED.value and self.status == BillerPayStatus.REFUSED
+            payment.state == PaymentStatus.COMPLETED.value
+            and self.status == BillerPayStatus.REFUSED
         ) or (
             payment.state in (PaymentStatus.FAILED.value, PaymentStatus.REFUNDED.value)
             and self.status == BillerPayStatus.CONFIRMED
@@ -165,7 +166,7 @@ class HandleBillerCallbackCommand(PaymentCommand):
 
 
 class ExpireCallbackDeadlineCommand(PaymentCommand):
-    """Fails and auto-refunds SentToBiller payments that exceeded their configured callback deadline."""
+    """Transitions SentToBiller payments to Unknown when callback deadline expires (US-14 / Hard case 2)."""
 
     def __init__(self, service: PaymentService, payment_ref: str) -> None:
         self.service = service
@@ -195,12 +196,16 @@ class ExpireCallbackDeadlineCommand(PaymentCommand):
             clock=self.service.clock,
             initial_status=PaymentStatus(payment.state),
         )
-        self.service._fail_and_refund_payment(
+        payment.unknown_since = now
+        lifecycle.timeout(
+            reason="Async callback deadline expired; moved to Unknown with funds held"
+        )
+        self.service._persist_transitions(
             payment,
             lifecycle,
-            "Callback deadline expired without confirmation; auto-refunded",
-            "DEADLINE_WORKER",
+            triggered_by="DEADLINE_WORKER",
         )
+        self.service.db.commit()
 
 
 class PaymentCommandInvoker:

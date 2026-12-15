@@ -1,6 +1,6 @@
-from typing import Annotated
+﻿from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
 
 from app.integrations.billers.topupnet import TopUpNetAdapter
@@ -13,6 +13,7 @@ from app.modules.payments.schemas import (
     InquiryResponse,
     PayBillRequest,
     PaymentResponse,
+    PaymentSearchResponse,
     SupportPaymentDetailResponse,
 )
 from app.modules.payments.service import (
@@ -131,6 +132,24 @@ def run_due_payment_tasks(
 ) -> dict[str, int]:
     processed = PaymentCommandInvoker(service).run_due_tasks()
     return {"processed": processed}
+
+
+@router.get("/search", response_model=PaymentSearchResponse)
+def search_payments(
+    service: Annotated[PaymentService, Depends(get_payment_service)],
+    reference: Annotated[str | None, Query()] = None,
+    customer_id: Annotated[str | None, Query()] = None,
+    agent_id: Annotated[str | None, Query()] = None,
+    state: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> PaymentSearchResponse:
+    return service.search_payments(
+        reference=reference,
+        customer_id=customer_id,
+        agent_id=agent_id,
+        state=state,
+        limit=limit,
+    )
 
 
 @router.get("/{reference}", response_model=SupportPaymentDetailResponse)
