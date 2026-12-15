@@ -1,6 +1,17 @@
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+
+
+def reconciliation_completion_id(file_id: str) -> str:
+    normalized_id = str(UUID(file_id))
+
+    return str(
+        uuid5(
+            NAMESPACE_URL,
+            f"paylink:reconciliation.completed:{normalized_id}",
+        )
+    )
 
 
 @dataclass(frozen=True)
