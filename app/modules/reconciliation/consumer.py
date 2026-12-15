@@ -3,8 +3,6 @@ import logging
 import os
 from uuid import UUID
 
-import pika
-
 from app.modules.reconciliation.events import (
     ReconciliationCompleted,
     reconciliation_completion_id,
@@ -170,23 +168,11 @@ class ReconciliationConsumer:
 
     def start(self) -> None:
 
-        parameters = pika.URLParameters(
-            self.publisher.amqp_url
-        )
-
-        parameters.heartbeat = 60
-        parameters.blocked_connection_timeout = 30
-
-        connection = pika.BlockingConnection(parameters)
+        connection = self.publisher._get_connection()
 
         try:
 
             channel = connection.channel()
-
-            channel.queue_declare(
-                queue=self.queue,
-                passive=True,
-            )
 
             channel.basic_qos(prefetch_count=1)
 
