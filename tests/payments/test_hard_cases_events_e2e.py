@@ -5,6 +5,8 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 from app.main import app
 from app.modules.accounts_wallet.models import User, Wallet
@@ -23,7 +25,7 @@ from app.modules.payments.schemas import PayBillRequest
 from app.modules.payments.service import IdempotencyConflictError, PaymentService
 from app.shared.clock import FakeClock
 from app.shared.config_service import ConfigService
-from app.shared.database import Base, SessionLocal, engine
+from app.shared.database import Base
 from app.shared.ports.audit_service import AuditActor
 from app.shared.ports.biller_port import BillerPayStatus
 from app.shared.ports.event_publisher_port import NoOpEventPublisher
@@ -31,12 +33,17 @@ from tests.payments.fakes import FakeBillerPort
 
 
 @pytest.fixture
-def e2e_env(monkeypatch):
+def e2e_env(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_COMMISSION_RATE", "0.40")
-    Base.metadata.drop_all(bind=engine)
-    Base.metadata.create_all(bind=engine)
+    db_file = tmp_path / "e2e_payments.db"
+    test_engine = create_engine(
+        f"sqlite:///{db_file}",
+        connect_args={"check_same_thread": False},
+    )
+    TestSessionLocal = sessionmaker(bind=test_engine, autocommit=False, autoflush=False)
+    Base.metadata.create_all(bind=test_engine)
 
-    db = SessionLocal()
+    db = TestSessionLocal()
     clock = FakeClock()
     config_service = ConfigService(db)
     config_service.initialize_config(
@@ -131,6 +138,7 @@ def e2e_env(monkeypatch):
 
     yield {
         "db": db,
+            "session_factory": TestSessionLocal,
         "clock": clock,
         "service": service,
         "wallet": wallet_adapter,
@@ -145,7 +153,7 @@ def e2e_env(monkeypatch):
     }
 
     db.close()
-    Base.metadata.drop_all(bind=engine)
+    test_engine.dispose()
 
 
 def test_hard_case_1_idempotency_repeat_and_payload_conflict(e2e_env):
@@ -272,7 +280,7 @@ def test_hard_case_4_simultaneous_payments_balance_covers_only_one(e2e_env):
     lock = threading.Lock()
 
     def run_payment(idx: int):
-        local_db = SessionLocal()
+        local_db = e2e_env['session_factory']()
         try:
             cfg = ConfigService(local_db)
             local_svc = PaymentService(
