@@ -42,3 +42,4 @@ pwdlib==0.4.2
 pycparser==3.12
 PyJWT==2.15.1
 python-multipart==0.0.34
+pika==1.5.1
