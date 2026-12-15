@@ -11,7 +11,8 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.modules.payments.models import Payment, PaymentStateHistory
+from app.modules.payments.locking import get_payment_for_update
+from app.modules.payments.models import BillerCallback, Payment, PaymentStateHistory
 from app.modules.payments.schemas import (
     CallbackLogItem,
     InquiryRequest,
@@ -22,7 +23,7 @@ from app.modules.payments.schemas import (
     StateHistoryItem,
     SupportPaymentDetailResponse,
 )
-from app.modules.payments.state_machine import PaymentLifecycle
+from app.modules.payments.state_machine import PaymentLifecycle, PaymentStatus
 from app.shared.clock import Clock
 from app.shared.config_service import ConfigService
 from app.shared.ports.audit_service import AuditActor, AuditEntityRef, AuditService
@@ -280,6 +281,7 @@ class PaymentService:
                 "occurred_at": self.clock.now().isoformat(),
             },
         )
+
     def get_callback_timeout(self) -> timedelta:
         if self.config_service is not None:
             try:
@@ -617,6 +619,101 @@ class PaymentService:
 
         self.db.commit()
         self._publish_event("payment.failed", payment)
+
+    def apply_biller_result(
+        self,
+        payment_ref: str,
+        status: BillerPayStatus,
+        external_ref: str = "",
+        payload_json: dict | None = None,
+        reason: str | None = None,
+    ) -> PaymentResponse:
+        """Apply an asynchronous biller result exactly once.
+
+        Locking the payment row prevents concurrent callbacks from both
+        observing a non-terminal state and applying duplicate transitions.
+        """
+        try:
+            payment = get_payment_for_update(self.db, payment_ref)
+
+            if payment is None:
+                raise PaymentNotFoundError(
+                    f"Payment '{payment_ref}' not found."
+                )
+
+            is_terminal = payment.state not in (
+                PaymentStatus.SENT_TO_BILLER.value,
+                PaymentStatus.UNKNOWN.value,
+            )
+
+            same_callback = any(
+                cb.external_ref == external_ref
+                and cb.raw_status == status.value
+                for cb in payment.callbacks
+                if external_ref
+            )
+
+            is_conflicting = (
+                payment.state == PaymentStatus.COMPLETED.value
+                and status == BillerPayStatus.REFUSED
+            ) or (
+                payment.state in (
+                    PaymentStatus.FAILED.value,
+                    PaymentStatus.REFUNDED.value,
+                )
+                and status == BillerPayStatus.CONFIRMED
+            )
+
+            is_duplicate = same_callback or (
+                is_terminal and not is_conflicting
+            )
+
+            self.db.add(
+                BillerCallback(
+                    id=str(uuid.uuid4()),
+                    payment_id=payment.id,
+                    external_ref=external_ref,
+                    raw_status=status.value,
+                    payload_json=payload_json or {},
+                    is_duplicate=is_duplicate,
+                    is_conflicting=is_conflicting,
+                    received_at=self.clock.now(),
+                )
+            )
+
+            if is_terminal or is_duplicate:
+                self.db.commit()
+                return self._to_payment_response(payment)
+
+            lifecycle = PaymentLifecycle(
+                payment_ref=payment.reference,
+                clock=self.clock,
+                initial_status=PaymentStatus(payment.state),
+            )
+
+            if status == BillerPayStatus.CONFIRMED:
+                self._complete_payment(
+                    payment,
+                    lifecycle,
+                    "Confirmed via asynchronous biller callback",
+                    "BILLER_CALLBACK",
+                )
+
+            elif status == BillerPayStatus.REFUSED:
+                self._fail_and_refund_payment(
+                    payment,
+                    lifecycle,
+                    reason or "Refused via asynchronous biller callback",
+                    "BILLER_CALLBACK",
+                )
+            else:
+                self.db.commit()
+
+            return self._to_payment_response(payment)
+
+        except Exception:
+            self.db.rollback()
+            raise
 
     def search_payments(
         self,
