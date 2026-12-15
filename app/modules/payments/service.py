@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import threading
 import uuid
 from datetime import timedelta
@@ -35,6 +36,8 @@ from app.shared.ports.wallet_port import (
     WalletNotFoundError,
     WalletPort,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class AmountMismatchError(Exception):
@@ -224,14 +227,45 @@ class PaymentService:
         )
 
     def _publish_event(self, routing_key: str, payment: Payment) -> None:
+        """Publish a payment outcome using the Notifications event contract."""
         if self.event_publisher is None:
             return
+
+        event_types = {
+            "payment.completed": "PaymentCompleted",
+            "payment.failed": "PaymentFailed",
+            "payment.rejected": "PaymentRejected",
+        }
+        try:
+            event_type = event_types[routing_key]
+        except KeyError as exc:
+            raise ValueError(f"Unsupported payment event routing key: {routing_key}") from exc
+
+        # Stable across repeated publishing attempts for the same payment outcome.
+        event_id = str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"paylink:{payment.id}:{routing_key}",
+            )
+        )
 
         self.event_publisher.publish(
             routing_key=routing_key,
             payload={
+                # Fields consumed by Notifications.
+                # Keep the shared routing-key name for Reconciliation and
+                # expose the Notifications class name separately.
                 "event_type": routing_key,
-                "payment_id": payment.id,
+                "notification_event_type": event_type,
+                "event_id": event_id,
+                "payment_id": str(payment.id),
+                "user_id": str(payment.customer_id),
+                "payment_reference": payment.reference,
+                "reason": payment.failure_reason or "Payment failed",
+                "funds_returned": routing_key == "payment.failed",
+                "funds_held": False,
+                # Keep the broader payment data used by other consumers,
+                # including the Reconciliation consumer.
                 "payment_ref": payment.reference,
                 "customer_id": payment.customer_id,
                 "agent_id": payment.agent_id,
@@ -246,7 +280,6 @@ class PaymentService:
                 "occurred_at": self.clock.now().isoformat(),
             },
         )
-
     def get_callback_timeout(self) -> timedelta:
         if self.config_service is not None:
             try:
@@ -413,7 +446,7 @@ class PaymentService:
                     payment.failure_reason,
                 )
                 self.db.commit()
-                self._publish_event("payment.failed", payment)
+                self._publish_event("payment.rejected", payment)
                 return self._to_payment_response(payment)
 
             # 2. Hold wallet funds atomically (Initiated -> FundsHeld or Rejected on insufficient balance)
@@ -439,7 +472,7 @@ class PaymentService:
                     payment.failure_reason,
                 )
                 self.db.commit()
-                self._publish_event("payment.failed", payment)
+                self._publish_event("payment.rejected", payment)
                 return self._to_payment_response(payment)
 
             lifecycle.hold_funds(reason="Wallet funds reserved")

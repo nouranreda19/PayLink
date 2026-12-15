@@ -1,6 +1,7 @@
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import true
 from sqlalchemy.orm import Session
 
 from app.modules.biller_catalog.models import Biller, BillerService
@@ -140,7 +141,7 @@ class CatalogService(CatalogPort):
 
         if active_only:
             query = query.filter(
-                Biller.is_active.is_(True)
+                Biller.is_active == true()
             )
 
         return query.order_by(Biller.name).all()
@@ -276,7 +277,7 @@ class CatalogService(CatalogPort):
 
         if active_only:
             query = query.filter(
-                BillerService.is_active.is_(True)
+                BillerService.is_active == true()
             )
 
         return query.order_by(BillerService.name).all()

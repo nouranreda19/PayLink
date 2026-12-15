@@ -13,13 +13,29 @@ class ReconciliationPublisher:
     EXCHANGE = "payment.events"
 
     def __init__(self, amqp_url: str | None = None) -> None:
-        self.amqp_url = amqp_url or os.getenv(
-            "RABBITMQ_URL",
-            "amqp://guest:guest@localhost:5672/%2F",
-        )
+        self.amqp_url = amqp_url or os.getenv("RABBITMQ_URL")
 
-    def _get_connection(self):
-        parameters = pika.URLParameters(self.amqp_url)
+    def _connection_parameters(self):
+        if self.amqp_url:
+            parameters = pika.URLParameters(self.amqp_url)
+        else:
+            username = os.getenv("RABBITMQ_USER")
+            password = os.getenv("RABBITMQ_PASSWORD")
+
+            if not username or not password:
+                raise RuntimeError(
+                    "RabbitMQ credentials are not configured."
+                )
+
+            parameters = pika.ConnectionParameters(
+                host=os.getenv("RABBITMQ_HOST", "localhost"),
+                port=int(os.getenv("RABBITMQ_PORT", "5672")),
+                virtual_host=os.getenv("RABBITMQ_VHOST", "/"),
+                credentials=pika.PlainCredentials(
+                    username,
+                    password,
+                ),
+            )
 
         parameters.heartbeat = 60
         parameters.blocked_connection_timeout = 30
@@ -27,7 +43,12 @@ class ReconciliationPublisher:
         parameters.retry_delay = 2
         parameters.socket_timeout = 5
 
-        return pika.BlockingConnection(parameters)
+        return parameters
+
+    def _get_connection(self):
+        return pika.BlockingConnection(
+            self._connection_parameters()
+        )
 
     def _publish(
         self,
@@ -40,20 +61,19 @@ class ReconciliationPublisher:
         try:
             channel = connection.channel()
 
-            channel.exchange_declare(
-                exchange=self.EXCHANGE,
-                exchange_type="topic",
-                durable=True,
-            )
-
+            # Exchange is provisioned by RabbitMQ definitions.
             channel.confirm_delivery()
 
             channel.basic_publish(
                 exchange=self.EXCHANGE,
                 routing_key=routing_key,
-                body=json.dumps(payload).encode("utf-8"),
+                body=json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                ).encode("utf-8"),
                 properties=pika.BasicProperties(
                     content_type="application/json",
+                    content_encoding="utf-8",
                     delivery_mode=2,
                     message_id=payload["event_id"],
                     type=payload["event_type"],
