@@ -13,7 +13,6 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.modules.notifications.domain.enums import (
-    NotificationChannel,
     NotificationStatus,
 )
 from app.shared.database import Base

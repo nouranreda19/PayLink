@@ -7,6 +7,14 @@ import threading
 import pika
 from dotenv import load_dotenv
 
+# Register all application models on the shared SQLAlchemy metadata.
+import app.modules.accounts_wallet.models
+import app.modules.audit.models
+import app.modules.biller_catalog.models
+import app.modules.notifications.models
+import app.modules.payments.models
+import app.modules.reconciliation.models
+import app.shared.config  # noqa: F401
 from app.modules.notifications.domain.events import (
     PaymentCompleted,
     PaymentEvent,
@@ -28,15 +36,6 @@ from app.modules.notifications.service.provider_config import (
 )
 from app.shared.clock import SystemClock
 from app.shared.database import SessionLocal
-
-# Register all application models on the shared SQLAlchemy metadata.
-import app.modules.accounts_wallet.models  # noqa: F401
-import app.modules.audit.models  # noqa: F401
-import app.modules.biller_catalog.models  # noqa: F401
-import app.modules.notifications.models  # noqa: F401
-import app.modules.payments.models  # noqa: F401
-import app.modules.reconciliation.models  # noqa: F401
-import app.shared.config  # noqa: F401
 
 load_dotenv()
 

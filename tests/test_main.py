@@ -5,10 +5,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-import app.modules.accounts_wallet.models  # noqa: F401
-import app.modules.biller_catalog.models  # noqa: F401
-import app.modules.notifications.models  # noqa: F401
-import app.modules.payments.models  # noqa: F401
+import app.modules.accounts_wallet.models
+import app.modules.biller_catalog.models
+import app.modules.notifications.models
+import app.modules.payments.models
 from app.main import app, build_payment_service
 from app.modules.accounts_wallet.models import User
 from app.modules.payments.models import Payment

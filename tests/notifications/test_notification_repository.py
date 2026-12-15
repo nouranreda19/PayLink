@@ -1,14 +1,14 @@
 
-from datetime import UTC, datetime, timedelta
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-import app.modules.accounts_wallet.models  # noqa: F401
-import app.modules.biller_catalog.models  # noqa: F401
+import app.modules.accounts_wallet.models
+import app.modules.biller_catalog.models
 import app.modules.payments.models  # noqa: F401
 from app.modules.notifications.domain.enums import NotificationStatus
 from app.modules.notifications.models import Notification

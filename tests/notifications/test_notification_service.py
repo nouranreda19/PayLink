@@ -5,8 +5,8 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-import app.modules.accounts_wallet.models  # noqa: F401
-import app.modules.biller_catalog.models  # noqa: F401
+import app.modules.accounts_wallet.models
+import app.modules.biller_catalog.models
 import app.modules.payments.models  # noqa: F401
 from app.modules.accounts_wallet.models import User
 from app.modules.notifications.domain.enums import (
