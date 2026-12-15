@@ -129,7 +129,12 @@ def deserialize_event(payload: dict) -> PaymentEvent:
 def create_notification_service(db) -> NotificationService:
     """Build the notification service for one database session."""
 
-    config = NotificationProviderConfig()
+    config = NotificationProviderConfig(
+        sms_should_fail=os.getenv("SMS_MOCK_SHOULD_FAIL", "false").strip().lower()
+        in {"1", "true", "yes", "on"},
+        push_should_fail=os.getenv("PUSH_MOCK_SHOULD_FAIL", "false").strip().lower()
+        in {"1", "true", "yes", "on"},
+    )
 
     return NotificationService(
         db=db,
