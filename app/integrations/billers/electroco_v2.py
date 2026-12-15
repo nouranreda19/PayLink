@@ -100,16 +100,18 @@ class ElectroCoV2Adapter:
             raise ValueError("Payment amount must be positive and finite.")
 
         if amount != amount.quantize(Decimal("0.01")):
-            raise ValueError("Payment amount cannot have more than 2 decimal places.")
+            raise ValueError(
+                "Payment amount cannot have more than 2 decimal places."
+            )
 
-        return int(amount * Decimal("100"))
+        return int(amount * Decimal(100))
 
     @staticmethod
     def _response_json(response: httpx.Response) -> dict[str, Any]:
         data = response.json()
 
         if not isinstance(data, dict):
-            raise ValueError("ElectroCo returned an invalid response.")
+            raise TypeError("ElectroCo returned an invalid response.")
 
         return data
 
@@ -153,7 +155,7 @@ class ElectroCoV2Adapter:
                 "ElectroCo V2 response is missing due_amount_piasters."
             )
 
-        bill_amount = Decimal(str(due_amount_piasters)) / Decimal("100")
+        bill_amount = Decimal(str(due_amount_piasters)) / Decimal(100)
 
         return BillerInquiryResult(
             bill_amount=bill_amount,

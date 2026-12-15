@@ -5,7 +5,6 @@ from app.integrations.billers.aquaco import AquaCoAdapter
 from app.integrations.billers.electroco import ElectroCoAdapter
 from app.integrations.billers.electroco_v2 import ElectroCoV2Adapter
 from app.integrations.billers.topupnet import TopUpNetAdapter
-
 from app.shared.ports.biller_port import BillerPort
 
 

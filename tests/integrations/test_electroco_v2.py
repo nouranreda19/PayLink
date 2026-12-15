@@ -10,14 +10,15 @@ import pytest
 from app.integrations.billers.electroco_v2 import ElectroCoV2Adapter
 from app.shared.ports.biller_port import BillerPayStatus
 
-
 SECRET = "test-electroco-secret"
 
 
 def expected_signature(method, path, payload):
-    body = json.dumps(
-        payload, separators=(",", ":"), sort_keys=True
-    ) if payload else ""
+    body = (
+        json.dumps(payload, separators=(",", ":"), sort_keys=True)
+        if payload
+        else ""
+    )
     message = f"{method}\n{path}\n{body}".encode()
     return hmac.new(
         SECRET.encode(), message, hashlib.sha256
@@ -49,7 +50,7 @@ def test_v2_payment_converts_egp_to_piasters_and_signs_request(monkeypatch):
         input_fields={"meter_number": "123456"},
     )
 
-    args, kwargs = mock_post.call_args
+    _args, kwargs = mock_post.call_args
     payload = kwargs["json"]
 
     assert payload == {
@@ -88,7 +89,7 @@ def test_v2_inquiry_converts_piasters_to_egp(monkeypatch):
 
     assert result.bill_amount == Decimal("250.00")
 
-    args, kwargs = mock_post.call_args
+    _args, kwargs = mock_post.call_args
     assert kwargs["json"] == {"account_number": "123456"}
     assert kwargs["headers"]["X-ElectroCo-Signature"] == (
         expected_signature("POST", "/v2/inquire", kwargs["json"])
@@ -113,7 +114,7 @@ def test_v2_status_query_signs_request(monkeypatch):
     adapter = ElectroCoV2Adapter()
     result = adapter.query_status("ELECTRO_CO", "PAY-V2-002")
 
-    args, kwargs = mock_get.call_args
+    _args, kwargs = mock_get.call_args
     assert kwargs["headers"]["X-ElectroCo-Signature"] == (
         expected_signature(
             "GET", "/v2/status/PAY-V2-002", None
