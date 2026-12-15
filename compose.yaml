@@ -40,6 +40,8 @@ services:
       RABBITMQ_HOST: "rabbitmq"
       RABBITMQ_PORT: "5672"
       RABBITMQ_VHOST: "/"
+      SMS_MOCK_SHOULD_FAIL: "${SMS_MOCK_SHOULD_FAIL:-false}"
+      PUSH_MOCK_SHOULD_FAIL: "${PUSH_MOCK_SHOULD_FAIL:-false}"
     depends_on:
       db:
         condition: service_started

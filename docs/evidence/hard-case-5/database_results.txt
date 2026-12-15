@@ -1,0 +1,8 @@
+PAYLINK - HARD CASE #5 EVIDENCE
+Synthetic event ID: 49acb04a-f3a9-41ea-899b-b31014628de3
+Payment ID: 0903970d-ebe0-4775-95cf-d0d096a56a03
+Payment state: Completed
+
+Notification results:
+PUSH: status=DELIVERED, retry_count=0, last_attempt_at=2026-12-15 22:14:35.994063+00:00
+SMS: status=UNDELIVERED, retry_count=3, last_attempt_at=2026-12-15 22:17:46.702621+00:00
