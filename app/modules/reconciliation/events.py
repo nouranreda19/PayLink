@@ -1,17 +1,34 @@
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+
+
+def reconciliation_completion_id(file_id: str) -> str:
+    normalized_id = str(UUID(file_id))
+
+    return str(
+        uuid5(
+            NAMESPACE_URL,
+            f"paylink:reconciliation.completed:{normalized_id}",
+        )
+    )
 
 
 @dataclass(frozen=True)
 class SettlementFileReceived:
     settlement_file_id: str
 
+    event_id: str = field(
+        default_factory=lambda: str(uuid4())
+    )
+
+    occurred_at: str = field(
+        default_factory=lambda: datetime.now(UTC).isoformat()
+    )
+
     def to_dict(self) -> dict:
         return {
-            "event_id": str(uuid4()),
             "event_type": "SettlementFileReceived",
-            "occurred_at": datetime.now(UTC).isoformat(),
             **asdict(self),
         }
 
@@ -23,10 +40,16 @@ class ReconciliationCompleted:
     matched: int
     discrepancies: int
 
+    event_id: str = field(
+        default_factory=lambda: str(uuid4())
+    )
+
+    occurred_at: str = field(
+        default_factory=lambda: datetime.now(UTC).isoformat()
+    )
+
     def to_dict(self) -> dict:
         return {
-            "event_id": str(uuid4()),
             "event_type": "ReconciliationCompleted",
-            "occurred_at": datetime.now(UTC).isoformat(),
             **asdict(self),
         }

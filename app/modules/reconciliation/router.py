@@ -14,11 +14,14 @@ from fastapi import (
     status,
 )
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.modules.accounts_wallet.models import User
 from app.modules.biller_catalog.models import Biller
+from app.modules.reconciliation.events import SettlementFileReceived
 from app.modules.reconciliation.models import SettlementFile
 from app.modules.reconciliation.parser import parse_settlement_csv
+from app.modules.reconciliation.publisher import ReconciliationPublisher
 from app.modules.reconciliation.report import ReconciliationReportService
 from app.modules.reconciliation.repository import ReconciliationRepository
 from app.modules.reconciliation.schemas import (
@@ -152,6 +155,31 @@ async def upload_settlement_file(
     except Exception:
         storage.delete(file_id)
         raise
+
+    event = SettlementFileReceived(
+        settlement_file_id=file_id,
+    )
+
+    try:
+        publisher = ReconciliationPublisher()
+
+        await run_in_threadpool(
+            publisher.publish_settlement_received,
+            event,
+        )
+
+        logger.info(
+            "SettlementFileReceived published for file %s",
+            file_id,
+        )
+
+    except Exception:
+        logger.exception(
+            "Failed to publish SettlementFileReceived "
+            "for file %s. File remains available "
+            "for scheduled reconciliation.",
+            file_id,
+        )
 
     return settlement_file
 

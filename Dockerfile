@@ -1,5 +1,4 @@
-
-FROM python:3.13-slim
+FROM python:3.13-slim-bookworm
 
 WORKDIR /code
 
@@ -10,6 +9,7 @@ RUN set -eux; \
         ca-certificates \
         curl \
         gnupg \
+        unixodbc \
         unixodbc-dev; \
     . /etc/os-release; \
     DEBIAN_VERSION="${VERSION_ID%%.*}"; \

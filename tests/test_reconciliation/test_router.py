@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -71,6 +72,16 @@ def biller(engine):
         db.commit()
 
     return biller_id
+
+
+@pytest.fixture(autouse=True)
+def publisher(monkeypatch):
+    mock = MagicMock()
+    monkeypatch.setattr(
+        "app.modules.reconciliation.router.ReconciliationPublisher",
+        lambda: mock,
+    )
+    return mock
 
 
 @pytest.fixture
@@ -542,3 +553,49 @@ def test_empty_processed_report(client, biller):
     assert report.status_code == 200
     assert report.json()["total_payments"] == 0
     assert report.json()["discrepancies"] == 0
+
+
+def test_upload_publishes_after_persistence(client, biller, engine, tmp_path, publisher):
+    verified = []
+
+    def verify_saved(event):
+        assert (tmp_path / f"{event.settlement_file_id}.csv").read_text(
+            encoding="utf-8"
+        ) == VALID_CSV
+        with Session(engine) as db:
+            assert db.get(SettlementFile, event.settlement_file_id) is not None
+
+        verified.append(event.settlement_file_id)
+
+    publisher.publish_settlement_received.side_effect = verify_saved
+    response = upload_file(client, biller)
+    assert response.status_code == 201
+    publisher.publish_settlement_received.assert_called_once()
+    event = publisher.publish_settlement_received.call_args.args[0]
+    assert event.settlement_file_id == response.json()["id"]
+    assert event.to_dict()["event_type"] == "SettlementFileReceived"
+    assert verified == [event.settlement_file_id]
+
+
+@pytest.mark.parametrize("content,file_name", [
+    ("reference,value\nPAY-001,100", "settlement.csv"),
+    (VALID_CSV, "settlement.txt"),
+    (VALID_CSV + "PAY-001,100.00,Completed\n", "settlement.csv"),
+])
+def test_invalid_upload_does_not_publish(client, biller, publisher, content, file_name):
+    response = upload_file(client, biller, content=content, file_name=file_name)
+    assert response.status_code == 400
+    publisher.publish_settlement_received.assert_not_called()
+
+
+def test_publish_failure_preserves_upload(client, biller, engine, tmp_path, publisher):
+    publisher.publish_settlement_received.side_effect = RuntimeError("Broker unavailable")
+    response = upload_file(client, biller)
+    assert response.status_code == 201
+    file_id = response.json()["id"]
+    publisher.publish_settlement_received.assert_called_once()
+    assert (tmp_path / f"{file_id}.csv").exists()
+    with Session(engine) as db:
+        assert db.get(SettlementFile, file_id) is not None
+    assert client.get(f"{BASE_URL}/{file_id}/report").status_code == 409
+    assert client.post(f"{BASE_URL}/{file_id}/run").status_code == 200
