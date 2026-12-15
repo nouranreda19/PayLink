@@ -1,4 +1,4 @@
-﻿"""PayLink End-to-End Demo Script.
+"""PayLink End-to-End Demo Script.
 
 Demonstrates:
 1. Customer & Agent onboarding with initial wallet funding
@@ -9,11 +9,11 @@ Demonstrates:
 6. Support search & full state/callback trace (US-20)
 """
 
-from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from uuid import UUID
 
 os.environ.setdefault("JWT_SECRET_KEY", "demo-secret-key-for-paylink-e2e")
@@ -41,8 +41,8 @@ from app.shared.config_service import ConfigService
 from app.shared.database import Base, SessionLocal, engine
 from app.shared.ports.audit_service import AuditActor
 from app.shared.ports.biller_port import BillerPayStatus
-from tests.payments.fakes import FakeBillerPort
 from app.shared.ports.event_publisher_port import NoOpEventPublisher
+from tests.payments.fakes import FakeBillerPort
 
 
 def banner(title: str) -> None:

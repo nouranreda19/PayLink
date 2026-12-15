@@ -1,4 +1,4 @@
-﻿import threading
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from uuid import UUID
@@ -7,26 +7,24 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.modules.accounts_wallet.models import LedgerEntry, User, Wallet
+from app.modules.accounts_wallet.models import User, Wallet
 from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
 from app.modules.audit.repo.audit_adapter import AuditAdapter
 from app.modules.biller_catalog.models import Biller, BillerService
 from app.modules.biller_catalog.service import CatalogService
 from app.modules.fees.service import FeeService
 from app.modules.payments.commands import (
-    ExpireCallbackDeadlineCommand,
     HandleBillerCallbackCommand,
     PaymentCommandInvoker,
 )
 from app.modules.payments.fraud_adapter import ConfigFraudAdapter
-from app.modules.payments.models import BillerCallback, Payment
 from app.modules.payments.router import get_payment_service
-from app.modules.payments.schemas import InquiryRequest, PayBillRequest
+from app.modules.payments.schemas import PayBillRequest
 from app.modules.payments.service import IdempotencyConflictError, PaymentService
 from app.shared.clock import FakeClock
 from app.shared.config_service import ConfigService
 from app.shared.database import Base, SessionLocal, engine
-from app.shared.ports.audit_service import AuditActor, AuditEntityRef
+from app.shared.ports.audit_service import AuditActor
 from app.shared.ports.biller_port import BillerPayStatus
 from app.shared.ports.event_publisher_port import NoOpEventPublisher
 from tests.payments.fakes import FakeBillerPort

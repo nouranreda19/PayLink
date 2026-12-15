@@ -1,9 +1,10 @@
-﻿import hashlib
+import hashlib
 import json
 import threading
 import uuid
 from datetime import timedelta
 from decimal import Decimal
+from typing import ClassVar
 from uuid import UUID
 
 from sqlalchemy import text
@@ -20,7 +21,7 @@ from app.modules.payments.schemas import (
     StateHistoryItem,
     SupportPaymentDetailResponse,
 )
-from app.modules.payments.state_machine import PaymentLifecycle, PaymentStatus
+from app.modules.payments.state_machine import PaymentLifecycle
 from app.shared.clock import Clock
 from app.shared.config_service import ConfigService
 from app.shared.ports.audit_service import AuditActor, AuditEntityRef, AuditService
@@ -52,8 +53,8 @@ class PaymentService:
     IDEMPOTENCY_TTL = timedelta(hours=24)
     CALLBACK_TIMEOUT = timedelta(minutes=15)
 
-    _wallet_locks_guard = threading.Lock()
-    _wallet_locks: dict[str, threading.Lock] = {}
+    _wallet_locks_guard: ClassVar[threading.Lock] = threading.Lock()
+    _wallet_locks: ClassVar[dict[str, threading.Lock]] = {}
 
     def __init__(
         self,
