@@ -2,6 +2,7 @@
 import os
 
 from app.integrations.billers.aquaco import AquaCoAdapter
+from app.integrations.billers.dummy import DummyBillerAdapter
 from app.integrations.billers.electroco import ElectroCoAdapter
 from app.integrations.billers.electroco_v2 import ElectroCoV2Adapter
 from app.integrations.billers.topupnet import TopUpNetAdapter
@@ -33,5 +34,8 @@ class BillerFactory:
 
         if biller_code == "TOPUP_NET":
             return TopUpNetAdapter()
+
+        if biller_code == "DUMMY_CO":
+            return DummyBillerAdapter()
 
         raise ValueError(f"Unsupported biller: {biller_code}")
