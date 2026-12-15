@@ -4,6 +4,7 @@ from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import true
 from sqlalchemy.orm import Session
 
 from app.modules.biller_catalog.models import (
@@ -72,7 +73,7 @@ class FeeService(FeePort):
             self.db.query(Promotion)
             .filter(
                 Promotion.biller_id == str(biller_id),
-                Promotion.is_active.is_(True),
+                Promotion.is_active == true(),
                 Promotion.start_date <= today,
                 Promotion.end_date >= today,
             )

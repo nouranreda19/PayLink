@@ -16,7 +16,7 @@ from tests.payments.test_payment_service import (
 
 
 def create_agent_payment(test_wiring, status, key):
-    service, _, _, _, biller, _, _, _, _ = test_wiring
+    service, _, _, _, biller, _, _, _, _, _ = test_wiring
 
     biller.next_inquiry_amount = Decimal("100.00")
     biller.next_pay_status = status
@@ -45,7 +45,7 @@ def create_agent_payment(test_wiring, status, key):
 
 
 def test_no_commission_credit_on_refused_payment(wiring):  # noqa: F811
-    _, _, _, wallet, _, _, _, _, _ = wiring
+    _, _, _, wallet, _, _, _, _, _, _ = wiring
 
     payment = create_agent_payment(
         wiring,
@@ -58,7 +58,7 @@ def test_no_commission_credit_on_refused_payment(wiring):  # noqa: F811
 
 
 def test_no_commission_credit_before_completion(wiring):  # noqa: F811
-    _, _, _, wallet, _, _, _, _, _ = wiring
+    _, _, _, wallet, _, _, _, _, _, _ = wiring
 
     payment = create_agent_payment(
         wiring,
@@ -71,7 +71,7 @@ def test_no_commission_credit_before_completion(wiring):  # noqa: F811
 
 
 def test_duplicate_callback_does_not_credit_commission_twice(wiring):  # noqa: F811
-    service, _, _, wallet, _, _, _, _, _ = wiring
+    service, _, _, wallet, _, _, _, _, _, _ = wiring
 
     payment = create_agent_payment(
         wiring,
