@@ -4,9 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.modules.reconciliation.consumer import (
-    ReconciliationConsumer,
-)
+from app.modules.reconciliation.consumer import ReconciliationConsumer
 
 
 @pytest.fixture
@@ -68,6 +66,7 @@ def test_process_new_settlement(
         ) as workflow,
     ):
         storage.return_value.is_processed.return_value = False
+        storage.return_value.is_event_published.return_value = False
 
         workflow.return_value.process_existing_file.return_value = report
 
@@ -88,6 +87,10 @@ def test_process_new_settlement(
         assert event.total_payments == 10
         assert event.matched == 8
         assert event.discrepancies == 2
+
+        storage.return_value.mark_event_published.assert_called_once_with(
+            message["settlement_file_id"]
+        )
 
 
 def test_processed_file_is_not_processed_again(
@@ -114,6 +117,7 @@ def test_processed_file_is_not_processed_again(
         ) as report_service,
     ):
         storage.return_value.is_processed.return_value = True
+        storage.return_value.is_event_published.return_value = False
 
         report_service.return_value.get_report.return_value = report
 
@@ -126,6 +130,80 @@ def test_processed_file_is_not_processed_again(
         )
 
         publisher.publish_reconciliation_completed.assert_called_once()
+
+        storage.return_value.mark_event_published.assert_called_once_with(
+            message["settlement_file_id"]
+        )
+
+
+def test_already_published_file_is_skipped(
+    consumer,
+    publisher,
+    message,
+):
+    with (
+        patch(
+            "app.modules.reconciliation.consumer.SessionLocal"
+        ) as session,
+        patch(
+            "app.modules.reconciliation.consumer.SettlementStorage"
+        ) as storage,
+        patch(
+            "app.modules.reconciliation.consumer.ReconciliationWorkflow"
+        ) as workflow,
+        patch(
+            "app.modules.reconciliation.consumer.ReconciliationReportService"
+        ) as report_service,
+    ):
+        storage.return_value.is_processed.return_value = True
+        storage.return_value.is_event_published.return_value = True
+
+        consumer.process_event(message)
+
+        session.assert_not_called()
+        workflow.assert_not_called()
+        report_service.assert_not_called()
+
+        publisher.publish_reconciliation_completed.assert_not_called()
+
+        storage.return_value.mark_event_published.assert_not_called()
+
+
+def test_publishing_failure_does_not_create_marker(
+    consumer,
+    publisher,
+    message,
+    report,
+):
+    publisher.publish_reconciliation_completed.side_effect = (
+        RuntimeError("Publishing failed")
+    )
+
+    with (
+        patch(
+            "app.modules.reconciliation.consumer.SessionLocal"
+        ),
+        patch(
+            "app.modules.reconciliation.consumer.ReconciliationRepository"
+        ),
+        patch(
+            "app.modules.reconciliation.consumer.SettlementStorage"
+        ) as storage,
+        patch(
+            "app.modules.reconciliation.consumer.ReconciliationWorkflow"
+        ) as workflow,
+    ):
+        storage.return_value.is_processed.return_value = False
+        storage.return_value.is_event_published.return_value = False
+
+        workflow.return_value.process_existing_file.return_value = report
+
+        with pytest.raises(RuntimeError, match="Publishing failed"):
+            consumer.process_event(message)
+
+        publisher.publish_reconciliation_completed.assert_called_once()
+
+        storage.return_value.mark_event_published.assert_not_called()
 
 
 def test_unsupported_event_type(consumer):

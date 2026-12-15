@@ -61,13 +61,24 @@ class ReconciliationConsumer:
     def process_event(self, payload: dict) -> None:
 
         file_id = self.validate_event(payload)
+        storage = SettlementStorage()
+
+        is_processed = storage.is_processed(file_id)
+
+        if is_processed and storage.is_event_published(file_id):
+
+            logger.info(
+                "Reconciliation already completed and published for file %s",
+                file_id,
+            )
+
+            return
 
         with SessionLocal() as db:
 
             repository = ReconciliationRepository(db)
-            storage = SettlementStorage()
 
-            if storage.is_processed(file_id):
+            if is_processed:
 
                 report = ReconciliationReportService(
                     repository
@@ -91,6 +102,8 @@ class ReconciliationConsumer:
             )
 
         self.publisher.publish_reconciliation_completed(event)
+
+        storage.mark_event_published(file_id)
 
         logger.info(
             "Reconciliation completed for file %s",

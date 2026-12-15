@@ -3,12 +3,9 @@ from uuid import uuid4
 
 import pytest
 
-from app.modules.reconciliation.consumer import (
-    ReconciliationConsumer,
-)
-from app.modules.reconciliation.events import (
-    reconciliation_completion_id,
-)
+from app.modules.reconciliation.consumer import ReconciliationConsumer
+from app.modules.reconciliation.events import reconciliation_completion_id
+from app.modules.reconciliation.storage import SettlementStorage
 
 
 def test_same_file_has_same_completion_id():
@@ -39,7 +36,7 @@ def test_completion_id_normalizes_uuid():
     )
 
 
-def test_duplicate_delivery_reuses_completion_id():
+def test_duplicate_delivery_does_not_publish_again(tmp_path):
     publisher = MagicMock()
 
     consumer = ReconciliationConsumer(
@@ -59,6 +56,13 @@ def test_duplicate_delivery_reuses_completion_id():
         "discrepancies": 2,
     }
 
+    storage = SettlementStorage(tmp_path)
+    storage.save(file_id, "test content")
+
+    def process_file(settlement_file_id):
+        storage.mark_processed(settlement_file_id)
+        return report
+
     with (
         patch(
             "app.modules.reconciliation.consumer.SessionLocal"
@@ -67,8 +71,9 @@ def test_duplicate_delivery_reuses_completion_id():
             "app.modules.reconciliation.consumer.ReconciliationRepository"
         ),
         patch(
-            "app.modules.reconciliation.consumer.SettlementStorage"
-        ) as storage,
+            "app.modules.reconciliation.consumer.SettlementStorage",
+            return_value=storage,
+        ),
         patch(
             "app.modules.reconciliation.consumer.ReconciliationWorkflow"
         ) as workflow,
@@ -76,35 +81,34 @@ def test_duplicate_delivery_reuses_completion_id():
             "app.modules.reconciliation.consumer.ReconciliationReportService"
         ) as report_service,
     ):
-        storage.return_value.is_processed.side_effect = [
-            False,
-            True,
-        ]
-
-        workflow.return_value.process_existing_file.return_value = report
-        report_service.return_value.get_report.return_value = report
+        workflow.return_value.process_existing_file.side_effect = (
+            process_file
+        )
 
         consumer.process_event(payload)
+
+        assert storage.is_processed(file_id)
+        assert storage.is_event_published(file_id)
+
         consumer.process_event(payload)
 
         workflow.return_value.process_existing_file.assert_called_once_with(
             file_id
         )
 
-        calls = (
+        report_service.assert_not_called()
+
+        publisher.publish_reconciliation_completed.assert_called_once()
+
+        event = (
             publisher.publish_reconciliation_completed
-            .call_args_list
+            .call_args.args[0]
         )
 
-        assert len(calls) == 2
-
-        first_event = calls[0].args[0]
-        second_event = calls[1].args[0]
-
-        assert first_event.event_id == second_event.event_id
+        assert event.event_id == reconciliation_completion_id(file_id)
 
 
-def test_retry_after_publishing_failure_reuses_event_id():
+def test_retry_after_publishing_failure_reuses_event_id(tmp_path):
     publisher = MagicMock()
 
     publisher.publish_reconciliation_completed.side_effect = [
@@ -129,6 +133,13 @@ def test_retry_after_publishing_failure_reuses_event_id():
         "discrepancies": 1,
     }
 
+    storage = SettlementStorage(tmp_path)
+    storage.save(file_id, "test content")
+
+    def process_file(settlement_file_id):
+        storage.mark_processed(settlement_file_id)
+        return report
+
     with (
         patch(
             "app.modules.reconciliation.consumer.SessionLocal"
@@ -137,8 +148,9 @@ def test_retry_after_publishing_failure_reuses_event_id():
             "app.modules.reconciliation.consumer.ReconciliationRepository"
         ),
         patch(
-            "app.modules.reconciliation.consumer.SettlementStorage"
-        ) as storage,
+            "app.modules.reconciliation.consumer.SettlementStorage",
+            return_value=storage,
+        ),
         patch(
             "app.modules.reconciliation.consumer.ReconciliationWorkflow"
         ) as workflow,
@@ -146,20 +158,28 @@ def test_retry_after_publishing_failure_reuses_event_id():
             "app.modules.reconciliation.consumer.ReconciliationReportService"
         ) as report_service,
     ):
-        storage.return_value.is_processed.side_effect = [
-            False,
-            True,
-        ]
+        workflow.return_value.process_existing_file.side_effect = (
+            process_file
+        )
 
-        workflow.return_value.process_existing_file.return_value = report
         report_service.return_value.get_report.return_value = report
 
         with pytest.raises(RuntimeError, match="Publishing failed"):
             consumer.process_event(payload)
 
+        assert storage.is_processed(file_id)
+        assert not storage.is_event_published(file_id)
+
         consumer.process_event(payload)
 
+        assert storage.is_processed(file_id)
+        assert storage.is_event_published(file_id)
+
         workflow.return_value.process_existing_file.assert_called_once_with(
+            file_id
+        )
+
+        report_service.return_value.get_report.assert_called_once_with(
             file_id
         )
 
@@ -169,4 +189,14 @@ def test_retry_after_publishing_failure_reuses_event_id():
         )
 
         assert len(calls) == 2
-        assert calls[0].args[0].event_id == calls[1].args[0].event_id
+
+        assert (
+            calls[0].args[0].event_id
+            == calls[1].args[0].event_id
+            == reconciliation_completion_id(file_id)
+        )
+
+        # Further duplicate deliveries must not publish again.
+        consumer.process_event(payload)
+
+        assert publisher.publish_reconciliation_completed.call_count == 2

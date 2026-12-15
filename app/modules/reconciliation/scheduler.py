@@ -1,8 +1,12 @@
 import logging
 
-from app.modules.reconciliation.repository import (
-    ReconciliationRepository,
+from app.modules.reconciliation.events import (
+    ReconciliationCompleted,
+    reconciliation_completion_id,
 )
+from app.modules.reconciliation.publisher import ReconciliationPublisher
+from app.modules.reconciliation.report import ReconciliationReportService
+from app.modules.reconciliation.repository import ReconciliationRepository
 from app.modules.reconciliation.storage import SettlementStorage
 from app.modules.reconciliation.workflow import ReconciliationWorkflow
 
@@ -15,11 +19,18 @@ class ReconciliationScheduler:
         self,
         repository: ReconciliationRepository,
         storage: SettlementStorage | None = None,
+        publisher: ReconciliationPublisher | None = None,
     ):
         self.repository = repository
+
         self.storage = (
             storage if storage is not None
             else SettlementStorage()
+        )
+
+        self.publisher = (
+            publisher if publisher is not None
+            else ReconciliationPublisher()
         )
 
         self.workflow = ReconciliationWorkflow(
@@ -34,7 +45,10 @@ class ReconciliationScheduler:
         return [
             settlement_file.id
             for settlement_file in settlement_files
-            if not self.storage.is_processed(settlement_file.id)
+            if (
+                not self.storage.is_processed(settlement_file.id)
+                or not self.storage.is_event_published(settlement_file.id)
+            )
         ]
 
     def run_pending_files(self) -> dict[str, int]:
@@ -49,16 +63,45 @@ class ReconciliationScheduler:
 
         for file_id in pending_file_ids:
             try:
-                self.workflow.process_existing_file(file_id)
+
+                if self.storage.is_processed(file_id):
+
+                    if self.storage.is_event_published(file_id):
+                        continue
+
+                    report = ReconciliationReportService(
+                        self.repository
+                    ).get_report(file_id)
+
+                else:
+
+                    report = self.workflow.process_existing_file(
+                        file_id
+                    )
+
+                event = ReconciliationCompleted(
+                    settlement_file_id=file_id,
+                    total_payments=report["total_payments"],
+                    matched=report["matched"],
+                    discrepancies=report["discrepancies"],
+                    event_id=reconciliation_completion_id(file_id),
+                )
+
+                self.publisher.publish_reconciliation_completed(
+                    event
+                )
+
+                self.storage.mark_event_published(file_id)
 
                 summary["processed"] += 1
 
                 logger.info(
-                    "Reconciliation completed for file %s",
+                    "Reconciliation completed and published for file %s",
                     file_id,
                 )
 
             except Exception:
+
                 self.repository.db.rollback()
 
                 summary["failed"] += 1
