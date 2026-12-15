@@ -10,25 +10,22 @@ from app.modules.reconciliation.events import (
 
 
 class ReconciliationPublisher:
-
     EXCHANGE = "payment.events"
 
-    def _get_connection(self):
-        credentials = pika.PlainCredentials(
-            os.environ["RABBITMQ_USER"],
-            os.environ["RABBITMQ_PASSWORD"],
+    def __init__(self, amqp_url: str | None = None) -> None:
+        self.amqp_url = amqp_url or os.getenv(
+            "RABBITMQ_URL",
+            "amqp://guest:guest@localhost:5672/%2F",
         )
 
-        parameters = pika.ConnectionParameters(
-            host=os.getenv("RABBITMQ_HOST", "localhost"),
-            port=int(os.getenv("RABBITMQ_PORT", "5672")),
-            virtual_host="/",
-            credentials=credentials,
-            heartbeat=60,
-            blocked_connection_timeout=30,
-            connection_attempts=3,
-            retry_delay=2,
-        )
+    def _get_connection(self):
+        parameters = pika.URLParameters(self.amqp_url)
+
+        parameters.heartbeat = 60
+        parameters.blocked_connection_timeout = 30
+        parameters.connection_attempts = 3
+        parameters.retry_delay = 2
+        parameters.socket_timeout = 5
 
         return pika.BlockingConnection(parameters)
 
@@ -38,7 +35,6 @@ class ReconciliationPublisher:
         payload: dict,
         mandatory: bool = True,
     ) -> None:
-
         connection = self._get_connection()
 
         try:
@@ -73,7 +69,6 @@ class ReconciliationPublisher:
         self,
         event: SettlementFileReceived,
     ) -> None:
-
         self._publish(
             routing_key="settlement.file.received",
             payload=event.to_dict(),
@@ -83,9 +78,7 @@ class ReconciliationPublisher:
         self,
         event: ReconciliationCompleted,
     ) -> None:
-
         self._publish(
             routing_key="reconciliation.completed",
             payload=event.to_dict(),
-            mandatory=False,
         )
