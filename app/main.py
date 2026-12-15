@@ -1,13 +1,10 @@
-﻿from fastapi import Depends, FastAPI
+
+from fastapi import Depends, FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.integrations.billers.gateway import BillerGatewayAdapter
-from app.modules.accounts_wallet.api.router import (
-    auth_router,
-)
-from app.modules.accounts_wallet.api.router import (
-    router as wallet_router,
-)
+from app.modules.accounts_wallet.api.router import auth_router
+from app.modules.accounts_wallet.api.router import router as wallet_router
 from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
 from app.modules.audit.repo.audit_adapter import AuditAdapter
 from app.modules.biller_catalog.router import router as catalog_router
@@ -32,6 +29,7 @@ def build_payment_service(
     db=Depends(get_db),  # noqa: B008
 ) -> PaymentService:
     """Composition root for PaymentService with real module adapters."""
+
     clock = SystemClock()
     config_service = ConfigService(db)
 
@@ -39,6 +37,9 @@ def build_payment_service(
         config_service.initialize_config(idempotency_retention_hours=24)
     except SQLAlchemyError:
         db.rollback()
+
+    # Publish payment events through RabbitMQ.
+    event_publisher = RabbitMQEventPublisher()
 
     return PaymentService(
         db=db,
@@ -54,7 +55,7 @@ def build_payment_service(
         ),
         audit_service=AuditAdapter(db, clock),
         config_service=config_service,
-        event_publisher=RabbitMQEventPublisher(),
+        event_publisher=event_publisher,
     )
 
 

@@ -3,12 +3,63 @@ services:
   app:
     build: .
     container_name: paylink-app
+    env_file:
+      - .env
     environment:
       AGENT_COMMISSION_RATE: "${AGENT_COMMISSION_RATE:-0.40}"
+      DB_HOST: "db"
+      DB_PORT: "1433"
+      DB_NAME: "PayLink"
+      DB_DRIVER: "ODBC Driver 18 for SQL Server"
+      RABBITMQ_HOST: "rabbitmq"
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_VHOST: "/"
+      ELECTROCO_BASE_URL: "http://electroco:8001"
     ports:
       - "8000:8000"
     depends_on:
-      - db
+      db:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+      electroco:
+        condition: service_healthy
+    restart: unless-stopped
+
+  notifications-worker:
+    build: .
+    container_name: paylink-notifications-worker
+    command: python -m app.modules.notifications.service.rabbitmq_consumer
+    env_file:
+      - .env
+    environment:
+      DB_HOST: "db"
+      DB_PORT: "1433"
+      DB_NAME: "PayLink"
+      DB_DRIVER: "ODBC Driver 18 for SQL Server"
+      RABBITMQ_HOST: "rabbitmq"
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_VHOST: "/"
+    depends_on:
+      db:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  electroco:
+    build: .
+    container_name: paylink-electroco
+    command: uvicorn mock_billers.electroco.main:app --host 0.0.0.0 --port 8001
+    ports:
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8001/openapi.json"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
 
   db:
     image: mcr.microsoft.com/mssql/server:2022-latest
@@ -20,6 +71,7 @@ services:
       - "1433:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
+    restart: unless-stopped
 
   rabbitmq:
     image: rabbitmq:4-management
@@ -38,6 +90,7 @@ services:
       timeout: 15s
       retries: 5
       start_period: 90s
+    restart: unless-stopped
 
 volumes:
   sqlserver-data:

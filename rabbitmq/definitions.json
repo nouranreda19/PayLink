@@ -1,4 +1,9 @@
 {
+  "vhosts": [
+    {
+      "name": "/"
+    }
+  ],
   "exchanges": [
     {
       "name": "payment.events",
@@ -46,6 +51,14 @@
     {
       "source": "payment.events",
       "vhost": "/",
+      "destination": "notifications.queue",
+      "destination_type": "queue",
+      "routing_key": "payment.rejected",
+      "arguments": {}
+    },
+    {
+      "source": "payment.events",
+      "vhost": "/",
       "destination": "reconciliation.queue",
       "destination_type": "queue",
       "routing_key": "payment.completed",
@@ -61,4 +74,3 @@
     }
   ]
 }
-

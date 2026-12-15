@@ -1,12 +1,10 @@
-from collections.abc import Mapping
+﻿from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Column, String, Table
-
+from app.modules.accounts_wallet import models as _wallet_models  # noqa: F401
 from app.modules.biller_catalog import models as _catalog_models  # noqa: F401
-from app.shared.database import Base
 from app.shared.ports.audit_service import AuditActor, AuditEntityRef, AuditService
 from app.shared.ports.biller_port import (
     BillerInquiryResult,
@@ -29,19 +27,6 @@ from app.shared.ports.wallet_port import (
     WalletNotFoundError,
     WalletPort,
 )
-
-for _tbl_name, _cols in [
-    ("users", [Column("id", String(36), primary_key=True)]),
-    (
-        "wallets",
-        [
-            Column("id", String(36), primary_key=True),
-            Column("user_id", String(36), unique=True),
-        ],
-    ),
-]:
-    if _tbl_name not in Base.metadata.tables:
-        Table(_tbl_name, Base.metadata, *_cols)
 
 
 class FakeAuditService(AuditService):

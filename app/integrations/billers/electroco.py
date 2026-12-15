@@ -1,4 +1,5 @@
 
+import os
 from decimal import Decimal
 from typing import Any
 
@@ -18,10 +19,13 @@ class ElectroCoAdapter:
 
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:8001",
+        base_url: str | None = None,
         timeout: float = 10.0,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        resolved_base_url = base_url or os.getenv(
+            "ELECTROCO_BASE_URL", "http://127.0.0.1:8001"
+        )
+        self.base_url = resolved_base_url.rstrip("/")
         self.timeout = timeout
 
     def inquire(

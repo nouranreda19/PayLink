@@ -1,10 +1,16 @@
-﻿from decimal import Decimal
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
+from app.modules.notifications.domain.events import (
+    PaymentCompleted,
+    PaymentEvent,
+    PaymentFailed,
+    PaymentRejected,
+)
 from app.modules.payments.models import PaymentStateHistory
 from app.modules.payments.schemas import InquiryRequest, PayBillRequest
 from app.modules.payments.service import IdempotencyConflictError, PaymentService
@@ -27,6 +33,49 @@ BILLER_ID = "33333333-3333-3333-3333-333333333333"
 SERVICE_ID = "44444444-4444-4444-4444-444444444444"
 AGENT_ID = "55555555-5555-5555-5555-555555555555"
 AGENT_WALLET_ID = "66666666-6666-6666-6666-666666666666"
+
+
+class RecordingPaymentEventPublisher:
+    """Collect payment events using the production publisher-port contract."""
+
+    def __init__(self) -> None:
+        self.events: list[PaymentEvent] = []
+
+    def publish(self, routing_key: str, payload: dict[str, object]) -> None:
+        event_id = str(payload["event_id"])
+        payment_id = str(payload["payment_id"])
+        user_id = str(payload["user_id"])
+        payment_reference = str(payload["payment_reference"])
+
+        if routing_key == "payment.completed":
+            event: PaymentEvent = PaymentCompleted(
+                payment_id=payment_id,
+                user_id=user_id,
+                payment_reference=payment_reference,
+                event_id=event_id,
+            )
+        elif routing_key == "payment.failed":
+            event = PaymentFailed(
+                payment_id=payment_id,
+                user_id=user_id,
+                payment_reference=payment_reference,
+                reason=str(payload["reason"]),
+                funds_returned=bool(payload["funds_returned"]),
+                event_id=event_id,
+            )
+        elif routing_key == "payment.rejected":
+            event = PaymentRejected(
+                payment_id=payment_id,
+                user_id=user_id,
+                payment_reference=payment_reference,
+                reason=str(payload["reason"]),
+                funds_held=bool(payload["funds_held"]),
+                event_id=event_id,
+            )
+        else:
+            raise AssertionError(f"Unexpected payment routing key: {routing_key}")
+
+        self.events.append(event)
 
 
 def _seed_reference_tables(db) -> None:
@@ -87,6 +136,7 @@ def wiring(db_session):
     fee = FakeFeePort()
     fraud = FakeFraudPort()
     audit = FakeAuditService()
+    event_publisher = RecordingPaymentEventPublisher()
 
     service = PaymentService(
         db=db_session,
@@ -97,12 +147,24 @@ def wiring(db_session):
         fee_port=fee,
         fraud_port=fraud,
         audit_service=audit,
+        event_publisher=event_publisher,
     )
-    return service, db_session, clock, wallet, biller, catalog, fee, fraud, audit
+    return (
+        service,
+        db_session,
+        clock,
+        wallet,
+        biller,
+        catalog,
+        fee,
+        fraud,
+        audit,
+        event_publisher,
+    )
 
 
 def test_inquire_bill_success_and_disabled_biller(wiring):
-    service, _, _, _, biller, catalog, _, _, _ = wiring
+    service, _, _, _, biller, catalog, _, _, _, _ = wiring
     biller.next_inquiry_amount = Decimal("120.00")
 
     res = service.inquire_bill(
@@ -130,7 +192,7 @@ def test_inquire_bill_success_and_disabled_biller(wiring):
 
 
 def test_pay_bill_happy_path_and_agent_commission(wiring):
-    service, db, _, wallet, biller, _, _, _, audit = wiring
+    service, db, _, wallet, biller, _, _, _, audit, event_publisher = wiring
     biller.next_inquiry_amount = Decimal("100.00")
     biller.next_pay_status = BillerPayStatus.CONFIRMED
 
@@ -157,6 +219,11 @@ def test_pay_bill_happy_path_and_agent_commission(wiring):
     )
 
     assert payment.state == "Completed"
+    assert len(event_publisher.events) == 1
+    completed_event = event_publisher.events[0]
+    assert isinstance(completed_event, PaymentCompleted)
+    assert completed_event.payment_reference == payment.reference
+    assert completed_event.user_id == CUST_ID
     assert payment.agent_commission == Decimal("1.00")
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("395.00")
     assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
@@ -198,7 +265,7 @@ def test_pay_bill_happy_path_and_agent_commission(wiring):
 
 
 def test_pay_bill_refusal_triggers_auto_refund(wiring):
-    service, db, _, wallet, biller, _, _, _, audit = wiring
+    service, db, _, wallet, biller, _, _, _, audit, event_publisher = wiring
     biller.next_inquiry_amount = Decimal("100.00")
     biller.next_pay_status = BillerPayStatus.REFUSED
 
@@ -224,6 +291,11 @@ def test_pay_bill_refusal_triggers_auto_refund(wiring):
     )
 
     assert payment.state == "Refunded"
+    assert len(event_publisher.events) == 1
+    failed_event = event_publisher.events[0]
+    assert isinstance(failed_event, PaymentFailed)
+    assert failed_event.payment_reference == payment.reference
+    assert failed_event.funds_returned is True
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("500.00")
     assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
 
@@ -251,7 +323,7 @@ def test_pay_bill_refusal_triggers_auto_refund(wiring):
 
 
 def test_pay_bill_fraud_block_rejects_without_holding_funds(wiring):
-    service, _, _, wallet, biller, _, _, fraud, audit = wiring
+    service, _, _, wallet, biller, _, _, fraud, audit, event_publisher = wiring
     biller.next_inquiry_amount = Decimal("100.00")
     fraud.passed = False
 
@@ -277,6 +349,11 @@ def test_pay_bill_fraud_block_rejects_without_holding_funds(wiring):
     )
 
     assert payment.state == "Rejected"
+    assert len(event_publisher.events) == 1
+    rejected_event = event_publisher.events[0]
+    assert isinstance(rejected_event, PaymentRejected)
+    assert rejected_event.payment_reference == payment.reference
+    assert rejected_event.funds_held is False
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("500.00")
     assert len(biller.pay_calls) == 0
 
@@ -295,7 +372,7 @@ def test_pay_bill_fraud_block_rejects_without_holding_funds(wiring):
 
 
 def test_idempotency_replay_and_conflict(wiring):
-    service, _, _, wallet, biller, _, _, _, _ = wiring
+    service, _, _, wallet, biller, _, _, _, _, event_publisher = wiring
     biller.next_inquiry_amount = Decimal("100.00")
     biller.next_pay_status = BillerPayStatus.CONFIRMED
 
@@ -321,6 +398,7 @@ def test_idempotency_replay_and_conflict(wiring):
     second = service.pay_bill(idempotency_key="idem-replay-1", req=req)
 
     assert first.reference == second.reference
+    assert len(event_publisher.events) == 1
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("395.00")
     assert len(biller.pay_calls) == 1
 
