@@ -1,9 +1,8 @@
 import logging
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 
 from fastapi import (
     APIRouter,
@@ -18,8 +17,6 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts_wallet.models import User
 from app.modules.biller_catalog.models import Biller
-from app.modules.payments.models import Payment
-from app.modules.payments.state_machine import PaymentStatus
 from app.modules.reconciliation.models import SettlementFile
 from app.modules.reconciliation.parser import parse_settlement_csv
 from app.modules.reconciliation.report import ReconciliationReportService
@@ -28,8 +25,11 @@ from app.modules.reconciliation.schemas import (
     ReconciliationReportResponse,
     SettlementFileResponse,
 )
-from app.modules.reconciliation.service import match_payments
 from app.modules.reconciliation.storage import SettlementStorage
+from app.modules.reconciliation.workflow import (
+    ReconciliationWorkflow,
+    SettlementFileNotFoundError,
+)
 from app.shared.database import get_db
 from app.shared.security.dependencies import require_roles
 
@@ -70,6 +70,7 @@ async def upload_settlement_file(
     db: DatabaseDependency,
     support: SupportDependency,
 ):
+
     biller = db.get(Biller, str(biller_id))
 
     if biller is None:
@@ -167,22 +168,25 @@ def run_reconciliation(
     db: DatabaseDependency,
     support: SupportDependency,
 ):
+
     repository = ReconciliationRepository(db)
     storage = SettlementStorage()
 
-    settlement_file = repository.get_settlement_file(
-        str(file_id)
+    workflow = ReconciliationWorkflow(
+        repository,
+        storage,
     )
 
-    if settlement_file is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Settlement file not found",
+    try:
+        return workflow.process_existing_file(
+            str(file_id)
         )
 
-    try:
-        content = storage.read(str(file_id))
-        records = parse_settlement_csv(content)
+    except SettlementFileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=str(exc),
+        ) from exc
 
     except FileNotFoundError as exc:
         raise HTTPException(
@@ -195,66 +199,6 @@ def run_reconciliation(
             status_code=400,
             detail=str(exc),
         ) from exc
-
-    cairo = ZoneInfo("Africa/Cairo")
-
-    start = datetime.combine(
-        settlement_file.settlement_date,
-        time.min,
-        tzinfo=cairo,
-    )
-
-    end = start + timedelta(days=1)
-
-    references = [
-        record.payment_reference
-        for record in records
-    ]
-
-    payments = (
-        db.query(Payment)
-        .filter(
-            Payment.biller_id == settlement_file.biller_id,
-            (
-                Payment.reference.in_(references)
-                | (
-                    (Payment.created_at >= start.astimezone(UTC))
-                    & (Payment.created_at < end.astimezone(UTC))
-                    & Payment.state.in_([
-                        PaymentStatus.COMPLETED.value,
-                        PaymentStatus.UNKNOWN.value,
-                    ])
-                )
-            ),
-        )
-        .all()
-    )
-
-    items = match_payments(
-        str(file_id),
-        records,
-        payments,
-    )
-
-    try:
-        for old_item in repository.get_report(str(file_id)):
-            db.delete(old_item)
-
-        db.flush()
-        db.add_all(items)
-        db.commit()
-
-    except Exception:
-        db.rollback()
-        raise
-
-    storage.mark_processed(str(file_id))
-
-    report_service = ReconciliationReportService(
-        repository
-    )
-
-    return report_service.get_report(str(file_id))
 
 
 # ==================== Report Endpoint ====================
@@ -269,6 +213,7 @@ def get_reconciliation_report(
     db: DatabaseDependency,
     support: SupportDependency,
 ):
+
     repository = ReconciliationRepository(db)
     storage = SettlementStorage()
 
