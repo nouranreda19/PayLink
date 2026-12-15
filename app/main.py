@@ -14,6 +14,7 @@ from app.modules.biller_catalog.router import router as catalog_router
 from app.modules.biller_catalog.service import CatalogService
 from app.modules.fees.router import router as fees_router
 from app.modules.fees.service import FeeService
+from app.modules.payments.event_publisher import RabbitMQEventPublisher
 from app.modules.payments.fraud_adapter import ConfigFraudAdapter
 from app.modules.payments.router import get_payment_service
 from app.modules.payments.router import router as payments_router
@@ -53,6 +54,7 @@ def build_payment_service(
         ),
         audit_service=AuditAdapter(db, clock),
         config_service=config_service,
+        event_publisher=RabbitMQEventPublisher(),
     )
 
 

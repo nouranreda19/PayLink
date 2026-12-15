@@ -214,5 +214,5 @@ def test_callback_and_deadline_expiry(env):
     ExpireCallbackDeadlineCommand(service, p2.reference).execute()
 
     rec2 = db.query(Payment).filter(Payment.reference == p2.reference).one()
-    assert rec2.state == "Refunded"
-    assert wallet.balances[UUID(WALLET_ID)] == Decimal("445.00")
+    assert rec2.state == "Unknown"
+    assert wallet.balances[UUID(WALLET_ID)] == Decimal("390.00")

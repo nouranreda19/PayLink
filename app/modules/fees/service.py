@@ -111,7 +111,7 @@ class FeeService(FeePort):
             return Decimal("0.00")
 
         commission_rate = Decimal(
-            os.environ["AGENT_COMMISSION_RATE"]
+            os.getenv("AGENT_COMMISSION_RATE", "0.40")
         )
 
         return (fee_amount * commission_rate).quantize(

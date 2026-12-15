@@ -39,6 +39,14 @@ class StateHistoryItem(BaseModel):
     changed_at: datetime
 
 
+class CallbackLogItem(BaseModel):
+    external_ref: str
+    raw_status: str
+    is_duplicate: bool
+    is_conflicting: bool
+    received_at: datetime
+
+
 class PaymentResponse(BaseModel):
     reference: str
     state: str
@@ -55,6 +63,14 @@ class SupportPaymentDetailResponse(PaymentResponse):
     agent_id: str | None
     biller_id: str
     service_id: str
+    customer_inputs: dict[str, Any] = {}
     retry_count: int
     unknown_since: datetime | None = None
+    has_conflicting_callback: bool = False
     state_history: list[StateHistoryItem]
+    callbacks: list[CallbackLogItem] = []
+
+
+class PaymentSearchResponse(BaseModel):
+    total: int
+    items: list[PaymentResponse]
