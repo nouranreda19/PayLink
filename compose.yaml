@@ -1,14 +1,52 @@
-
 services:
   app:
     build: .
     container_name: paylink-app
     environment:
       AGENT_COMMISSION_RATE: "${AGENT_COMMISSION_RATE:-0.40}"
+      DB_HOST: db
+      DB_PORT: "1433"
+      DB_USER: "${DB_USER:-sa}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-PayLink}"
+      DB_DRIVER: "ODBC Driver 18 for SQL Server"
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY}"
+      RABBITMQ_URL: "${RABBITMQ_DOCKER_URL}"
     ports:
       - "8000:8000"
+    volumes:
+      - ./data/settlements:/code/data/settlements
     depends_on:
-      - db
+      db:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+
+  reconciliation-consumer:
+    build: .
+    container_name: paylink-reconciliation-consumer
+    command:
+      - python
+      - -m
+      - app.modules.reconciliation.consumer
+    environment:
+      DB_HOST: db
+      DB_PORT: "1433"
+      DB_USER: "${DB_USER:-sa}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-PayLink}"
+      DB_DRIVER: "ODBC Driver 18 for SQL Server"
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY}"
+      RABBITMQ_URL: "${RABBITMQ_DOCKER_URL}"
+      RECONCILIATION_QUEUE: reconciliation.settlement.queue
+    volumes:
+      - ./data/settlements:/code/data/settlements
+    depends_on:
+      db:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
 
   db:
     image: mcr.microsoft.com/mssql/server:2022-latest
