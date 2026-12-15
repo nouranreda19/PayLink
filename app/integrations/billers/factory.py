@@ -1,34 +1,37 @@
 
-# Import the adapters for the supported billers.
+import os
+
 from app.integrations.billers.aquaco import AquaCoAdapter
 from app.integrations.billers.electroco import ElectroCoAdapter
+from app.integrations.billers.electroco_v2 import ElectroCoV2Adapter
 from app.integrations.billers.topupnet import TopUpNetAdapter
-
-# Import the shared interface.
 from app.shared.ports.biller_port import BillerPort
 
 
 class BillerFactory:
-    """
-    Creates the correct adapter based on the biller code.
-    """
+    """Creates the correct adapter based on biller code and API version."""
 
     @staticmethod
     def create(biller_code: str) -> BillerPort:
-        # Normalize the code to avoid lowercase or whitespace issues.
         biller_code = biller_code.strip().upper()
 
-        # Select the ElectroCo REST adapter.
         if biller_code == "ELECTRO_CO":
-            return ElectroCoAdapter()
+            api_version = os.getenv("ELECTROCO_API_VERSION", "1").strip()
 
-        # Select the AquaCo SOAP adapter.
+            if api_version == "1":
+                return ElectroCoAdapter()
+
+            if api_version == "2":
+                return ElectroCoV2Adapter()
+
+            raise ValueError(
+                f"Unsupported ElectroCo API version: {api_version}"
+            )
+
         if biller_code == "AQUA_CO":
             return AquaCoAdapter()
-        
-         # Select the TopUpNet REST adapter.
+
         if biller_code == "TOPUP_NET":
             return TopUpNetAdapter()
 
-        # Reject unsupported billers.
         raise ValueError(f"Unsupported biller: {biller_code}")
