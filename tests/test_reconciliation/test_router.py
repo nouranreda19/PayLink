@@ -19,6 +19,7 @@ from app.modules.reconciliation.models import (
     ReconciliationItem,
     SettlementFile,
 )
+from app.modules.reconciliation.repository import ReconciliationRepository
 from app.modules.reconciliation.router import router
 from app.modules.reconciliation.storage import SettlementStorage
 from app.shared.clock import FakeClock
@@ -500,8 +501,14 @@ def test_payment_from_another_biller_is_ignored(
     )
 
 
-@pytest.mark.parametrize("amount", ["100.00", "150.00"])
-def test_unknown_payment_resolution(client, biller, engine, uploaded_file, amount):
+@pytest.mark.parametrize(
+    "amount, fail_report",
+    [("100.00", False), ("150.00", False), ("100.00", True)],
+    ids=["confirmed", "amount-mismatch", "report-recovery"],
+)
+def test_unknown_payment_resolution(
+    client, biller, engine, uploaded_file, amount, fail_report, monkeypatch, tmp_path
+):
     payment_id = create_payment(engine, biller, state="Unknown", amount=amount)
     now = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
     wallet_id = str(uuid4())
@@ -535,6 +542,35 @@ def test_unknown_payment_resolution(client, biller, engine, uploaded_file, amoun
         adapter.hold(UUID(wallet_id), payment.total_amount, payment.reference, actor=actor)
         db.commit()
 
+    if fail_report:
+        original_replace_report = ReconciliationRepository.replace_report
+
+        def fail_replace_report(repository, file_id, items):
+            assert file_id == uploaded_file
+            assert repository.db.get(Payment, payment_id).state == "Completed"
+            raise RuntimeError("Simulated report persistence failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                ReconciliationRepository, "replace_report", fail_replace_report
+            )
+            with pytest.raises(RuntimeError, match="Simulated report persistence failure"):
+                client.post(f"{BASE_URL}/{uploaded_file}/run")
+
+        assert ReconciliationRepository.replace_report is original_replace_report
+        assert not SettlementStorage(str(tmp_path)).is_processed(uploaded_file)
+        assert client.get(f"{BASE_URL}/{uploaded_file}/report").status_code == 409
+
+        with Session(engine) as db:
+            assert db.get(Payment, payment_id).state == "Completed"
+            entries = db.query(LedgerEntry).filter(LedgerEntry.payment_id == payment_id).all()
+            types = [entry.entry_type for entry in entries]
+            assert types.count("CAPTURE") == 1
+            assert types.count("COMMISSION_CREDIT") == 1
+            assert db.query(ReconciliationItem).filter_by(
+                settlement_file_id=uploaded_file
+            ).count() == 0
+
     for _ in range(2):
         response = client.post(f"{BASE_URL}/{uploaded_file}/run")
         assert response.status_code == 200
@@ -550,6 +586,7 @@ def test_unknown_payment_resolution(client, biller, engine, uploaded_file, amoun
             assert customer.available == Decimal("1000.00") - payment.total_amount
             if amount == "100.00":
                 assert payment.state == "Completed"
+                assert response.json()["items"][0]["resolution_status"] == "MATCHED"
                 assert types.count("CAPTURE") == 1
                 assert types.count("COMMISSION_CREDIT") == 1
                 assert customer.held == Decimal("0.00")
@@ -561,6 +598,9 @@ def test_unknown_payment_resolution(client, biller, engine, uploaded_file, amoun
                 assert customer.held == payment.total_amount
                 assert agent.available == Decimal("0.00")
                 assert response.json()["items"][0]["resolution_status"] == "AMOUNT_MISMATCH"
+
+    assert SettlementStorage(str(tmp_path)).is_processed(uploaded_file)
+    assert client.get(f"{BASE_URL}/{uploaded_file}/report").status_code == 200
 
 
 def test_report_before_reconciliation(
