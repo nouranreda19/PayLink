@@ -349,18 +349,48 @@ def test_real_agent_commission_credit(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("confirmed", [True, False])
-def test_real_settlement_resolution(confirmed: bool) -> None:
+def test_real_settlement_resolution(confirmed: bool, monkeypatch) -> None:
     from app.modules.payments.commands import (
         ExpireCallbackDeadlineCommand,
         ResolveSettlementPaymentCommand,
     )
     from app.modules.payments.models import Payment
 
+    monkeypatch.setenv("AGENT_COMMISSION_RATE", "0.40")
+
     db, clock, config_service, user_id, biller_id, service_id = (
         _setup_env()
     )
 
+    agent_id = str(uuid.uuid4())
+    agent_wallet_id = str(uuid.uuid4())
+
     try:
+        db.add(
+            User(
+                id=agent_id,
+                full_name="Test Agent",
+                phone_number="01000000002",
+                email="agent@example.com",
+                password_hash="hashed",
+                role="agent",
+                verification_level="basic",
+                status="active",
+                created_at=clock.now(),
+            )
+        )
+
+        db.add(
+            Wallet(
+                id=agent_wallet_id,
+                user_id=agent_id,
+                currency="EGP",
+                created_at=clock.now(),
+            )
+        )
+
+        db.commit()
+
         service = PaymentService(
             db=db,
             clock=clock,
@@ -414,10 +444,24 @@ def test_real_settlement_resolution(confirmed: bool) -> None:
 
             return available, held
 
+        def agent_balance():
+            entries = (
+                db.query(LedgerEntry)
+                .filter(LedgerEntry.wallet_id == agent_wallet_id)
+                .all()
+            )
+
+            return sum(
+                (entry.available_delta for entry in entries),
+                Decimal("0.00"),
+            )
+
         assert balances() == (
             Decimal("20000.00"),
             Decimal("0.00"),
         )
+
+        assert agent_balance() == Decimal("0.00")
 
         response = client.post(
             "/api/v1/payments/pay",
@@ -431,6 +475,7 @@ def test_real_settlement_resolution(confirmed: bool) -> None:
                 },
                 "bill_amount": "100.00",
                 "total_amount": "105.00",
+                "agent_id": agent_id,
             },
         )
 
@@ -443,6 +488,8 @@ def test_real_settlement_resolution(confirmed: bool) -> None:
             Decimal("19895.00"),
             Decimal("105.00"),
         )
+
+        assert agent_balance() == Decimal("0.00")
 
         clock.advance(
             service.get_callback_timeout()
@@ -461,6 +508,7 @@ def test_real_settlement_resolution(confirmed: bool) -> None:
         )
 
         assert payment.state == "Unknown"
+        assert agent_balance() == Decimal("0.00")
 
         command = ResolveSettlementPaymentCommand(
             service=service,
@@ -479,6 +527,9 @@ def test_real_settlement_resolution(confirmed: bool) -> None:
                 Decimal("19895.00"),
                 Decimal("0.00"),
             )
+
+            expected_commission = Decimal("2.00")
+
         else:
             assert payment.state == "Refunded"
 
@@ -487,14 +538,18 @@ def test_real_settlement_resolution(confirmed: bool) -> None:
                 Decimal("0.00"),
             )
 
+            expected_commission = Decimal("0.00")
+
         assert balances() == expected_balances
+        assert agent_balance() == expected_commission
 
         entry_count = db.query(LedgerEntry).count()
 
-        # Repeated resolution must not create new ledger entries.
+        # Repeated resolution must not duplicate funds or commission.
         command.execute()
 
         assert balances() == expected_balances
+        assert agent_balance() == expected_commission
         assert db.query(LedgerEntry).count() == entry_count
 
     finally:
