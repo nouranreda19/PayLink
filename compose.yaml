@@ -67,6 +67,42 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  reconciliation-scheduler:
+    build: .
+    container_name: paylink-reconciliation-scheduler
+    command:
+      - python
+      - -m
+      - app.modules.reconciliation.scheduled_job
+    env_file:
+      - .env
+    environment:
+      DB_HOST: "db"
+      DB_PORT: "1433"
+      DB_USER: "${DB_USER:-sa}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-PayLink}"
+      DB_DRIVER: "ODBC Driver 18 for SQL Server"
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY}"
+      RABBITMQ_URL: "${RABBITMQ_DOCKER_URL:-}"
+      RABBITMQ_USER: "${RABBITMQ_USER}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD}"
+      RABBITMQ_HOST: "rabbitmq"
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_VHOST: "${RABBITMQ_VHOST:-/}"
+      RECONCILIATION_HOUR: "${RECONCILIATION_HOUR:-0}"
+      RECONCILIATION_MINUTE: "${RECONCILIATION_MINUTE:-0}"
+      AGENT_COMMISSION_RATE: "${AGENT_COMMISSION_RATE:-0.40}"
+      ELECTROCO_BASE_URL: "http://electroco:8001"
+    volumes:
+      - ${SETTLEMENT_STORAGE_DIR:-./data/settlements}:/code/data/settlements
+    depends_on:
+      db:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
   notifications-worker:
     build: .
     container_name: paylink-notifications-worker

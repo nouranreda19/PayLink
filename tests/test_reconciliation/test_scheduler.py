@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -5,10 +6,18 @@ from uuid import uuid4
 import pytest
 
 from app.modules.reconciliation.events import reconciliation_completion_id
+from app.modules.reconciliation.locking import SettlementLockError
 from app.modules.reconciliation.publisher import ReconciliationPublisher
 from app.modules.reconciliation.repository import ReconciliationRepository
 from app.modules.reconciliation.scheduler import ReconciliationScheduler
 from app.modules.reconciliation.storage import SettlementStorage
+
+
+@pytest.fixture(autouse=True)
+def mock_settlement_lock(monkeypatch):
+    lock = Mock(side_effect=lambda *_args: nullcontext())
+    monkeypatch.setattr("app.modules.reconciliation.scheduler.settlement_file_lock", lock)
+    return lock
 
 
 @pytest.fixture
@@ -398,3 +407,11 @@ def test_retry_publishing_without_reprocessing(tmp_path):
     }
 
     assert publisher.publish_reconciliation_completed.call_count == 2
+
+def test_lock_failure_skips_processing(scheduler, mock_settlement_lock):
+    file_id = str(uuid4())
+    scheduler.repository.get_settlement_files.return_value = [SimpleNamespace(id=file_id)]
+    mock_settlement_lock.side_effect = SettlementLockError("busy")
+    assert scheduler.run_pending_files() == {"total": 1, "processed": 0, "failed": 1}
+    scheduler.workflow.process_existing_file.assert_not_called()
+    scheduler.publisher.publish_reconciliation_completed.assert_not_called()

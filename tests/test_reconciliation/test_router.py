@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
@@ -15,6 +16,7 @@ from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
 from app.modules.audit.models import AuditLog
 from app.modules.biller_catalog.models import Biller, BillerService
 from app.modules.payments.models import Payment, PaymentStateHistory
+from app.modules.reconciliation.locking import SettlementLockError
 from app.modules.reconciliation.models import (
     ReconciliationItem,
     SettlementFile,
@@ -97,6 +99,10 @@ def publisher(monkeypatch):
 
 @pytest.fixture
 def client(engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "app.modules.reconciliation.router.settlement_file_lock",
+        lambda *_args: nullcontext(),
+    )
     app = FastAPI()
     app.include_router(router)
 
@@ -711,3 +717,11 @@ def test_publish_failure_preserves_upload(client, biller, engine, tmp_path, publ
         assert db.get(SettlementFile, file_id) is not None
     assert client.get(f"{BASE_URL}/{file_id}/report").status_code == 409
     assert client.post(f"{BASE_URL}/{file_id}/run").status_code == 200
+
+
+def test_run_lock_unavailable(client, uploaded_file, monkeypatch, tmp_path):
+    lock = MagicMock(side_effect=SettlementLockError("busy"))
+    monkeypatch.setattr("app.modules.reconciliation.router.settlement_file_lock", lock)
+    response = client.post(f"{BASE_URL}/{uploaded_file}/run")
+    assert response.status_code == 503
+    assert not SettlementStorage(str(tmp_path)).is_processed(uploaded_file)
