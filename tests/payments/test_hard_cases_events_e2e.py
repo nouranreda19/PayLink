@@ -8,16 +8,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.main import app
 from app.integrations.billers.aquaco import AquaCoAdapter
-from app.modules.notifications.domain.events import PaymentFailed
-from app.modules.notifications.service.templates import build_notification_message
+from app.main import app
 from app.modules.accounts_wallet.models import User, Wallet
 from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
 from app.modules.audit.repo.audit_adapter import AuditAdapter
 from app.modules.biller_catalog.models import Biller, BillerService
 from app.modules.biller_catalog.service import CatalogService
 from app.modules.fees.service import FeeService
+from app.modules.notifications.domain.events import PaymentFailed
+from app.modules.notifications.service.templates import build_notification_message
 from app.modules.payments.commands import (
     HandleBillerCallbackCommand,
     PaymentCommandInvoker,
