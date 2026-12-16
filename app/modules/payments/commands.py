@@ -256,3 +256,54 @@ class PaymentCommandInvoker:
                     executed += 1
 
         return executed
+
+
+class ResolveSettlementPaymentCommand(PaymentCommand):
+    """Resolves an Unknown payment using a verified settlement result."""
+
+    def __init__(
+        self,
+        service: PaymentService,
+        payment_ref: str,
+        confirmed: bool,
+    ) -> None:
+        self.service = service
+        self.payment_ref = payment_ref
+        self.confirmed = confirmed
+
+    def execute(self) -> None:
+        payment = (
+            self.service.db.query(Payment)
+            .filter(Payment.reference == self.payment_ref)
+            .one_or_none()
+        )
+
+        if payment is None:
+            raise PaymentNotFoundError(
+                f"Payment '{self.payment_ref}' not found."
+            )
+
+        if payment.state != PaymentStatus.UNKNOWN.value:
+            return
+
+        lifecycle = PaymentLifecycle(
+            payment_ref=payment.reference,
+            clock=self.service.clock,
+            initial_status=PaymentStatus.UNKNOWN,
+        )
+
+        if self.confirmed:
+            self.service._complete_payment(
+                payment,
+                lifecycle,
+                "Confirmed via settlement reconciliation",
+                "RECONCILIATION",
+            )
+            return
+
+        self.service._fail_and_refund_payment(
+            payment,
+            lifecycle,
+            "Failure confirmed via settlement reconciliation",
+            "RECONCILIATION",
+        )
