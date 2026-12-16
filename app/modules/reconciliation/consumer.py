@@ -7,12 +7,13 @@ from app.modules.reconciliation.events import (
     ReconciliationCompleted,
     reconciliation_completion_id,
 )
+from app.modules.reconciliation.locking import settlement_file_lock
 from app.modules.reconciliation.publisher import ReconciliationPublisher
 from app.modules.reconciliation.report import ReconciliationReportService
 from app.modules.reconciliation.repository import ReconciliationRepository
 from app.modules.reconciliation.storage import SettlementStorage
 from app.modules.reconciliation.workflow import ReconciliationWorkflow
-from app.shared.database import SessionLocal
+from app.shared.database import SessionLocal, engine
 
 logger = logging.getLogger(__name__)
 
@@ -59,54 +60,55 @@ class ReconciliationConsumer:
     def process_event(self, payload: dict) -> None:
 
         file_id = self.validate_event(payload)
-        storage = SettlementStorage()
+        with settlement_file_lock(engine, file_id):
+            storage = SettlementStorage()
 
-        is_processed = storage.is_processed(file_id)
+            is_processed = storage.is_processed(file_id)
 
-        if is_processed and storage.is_event_published(file_id):
+            if is_processed and storage.is_event_published(file_id):
 
-            logger.info(
-                "Reconciliation already completed and published for file %s",
-                file_id,
-            )
-
-            return
-
-        with SessionLocal() as db:
-
-            repository = ReconciliationRepository(db)
-
-            if is_processed:
-
-                report = ReconciliationReportService(
-                    repository
-                ).get_report(file_id)
-
-            else:
-
-                workflow = ReconciliationWorkflow(
-                    repository,
-                    storage,
+                logger.info(
+                    "Reconciliation already completed and published for file %s",
+                    file_id,
                 )
 
-                report = workflow.process_existing_file(file_id)
+                return
 
-            event = ReconciliationCompleted(
-                settlement_file_id=file_id,
-                total_payments=report["total_payments"],
-                matched=report["matched"],
-                discrepancies=report["discrepancies"],
-                event_id=reconciliation_completion_id(file_id),
+            with SessionLocal() as db:
+
+                repository = ReconciliationRepository(db)
+
+                if is_processed:
+
+                    report = ReconciliationReportService(
+                        repository
+                    ).get_report(file_id)
+
+                else:
+
+                    workflow = ReconciliationWorkflow(
+                        repository,
+                        storage,
+                    )
+
+                    report = workflow.process_existing_file(file_id)
+
+                event = ReconciliationCompleted(
+                    settlement_file_id=file_id,
+                    total_payments=report["total_payments"],
+                    matched=report["matched"],
+                    discrepancies=report["discrepancies"],
+                    event_id=reconciliation_completion_id(file_id),
+                )
+
+            self.publisher.publish_reconciliation_completed(event)
+
+            storage.mark_event_published(file_id)
+
+            logger.info(
+                "Reconciliation completed for file %s",
+                file_id,
             )
-
-        self.publisher.publish_reconciliation_completed(event)
-
-        storage.mark_event_published(file_id)
-
-        logger.info(
-            "Reconciliation completed for file %s",
-            file_id,
-        )
 
     def on_message(
         self,

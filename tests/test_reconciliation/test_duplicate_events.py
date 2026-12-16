@@ -8,6 +8,13 @@ from app.modules.reconciliation.events import reconciliation_completion_id
 from app.modules.reconciliation.storage import SettlementStorage
 
 
+@pytest.fixture(autouse=True)
+def mock_settlement_lock():
+    with patch("app.modules.reconciliation.consumer.settlement_file_lock") as lock:
+        yield lock
+
+
+
 def test_same_file_has_same_completion_id():
     file_id = str(uuid4())
 
