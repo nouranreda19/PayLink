@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -10,16 +10,20 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.modules.accounts_wallet.models import User
-from app.modules.biller_catalog.models import Biller
-from app.modules.payments.models import Payment
+from app.modules.accounts_wallet.models import LedgerEntry, User, Wallet
+from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
+from app.modules.audit.models import AuditLog
+from app.modules.biller_catalog.models import Biller, BillerService
+from app.modules.payments.models import Payment, PaymentStateHistory
 from app.modules.reconciliation.models import (
     ReconciliationItem,
     SettlementFile,
 )
 from app.modules.reconciliation.router import router
 from app.modules.reconciliation.storage import SettlementStorage
+from app.shared.clock import FakeClock
 from app.shared.database import get_db
+from app.shared.ports.audit_service import AuditActor
 from app.shared.security.dependencies import get_current_user
 
 BASE_URL = "/api/v1/reconciliation"
@@ -40,8 +44,14 @@ def engine():
         poolclass=StaticPool,
     )
 
+    User.__table__.create(test_engine)
+    Wallet.__table__.create(test_engine)
     Biller.__table__.create(test_engine)
+    BillerService.__table__.create(test_engine)
     Payment.__table__.create(test_engine)
+    PaymentStateHistory.__table__.create(test_engine)
+    LedgerEntry.__table__.create(test_engine)
+    AuditLog.__table__.create(test_engine)
     SettlementFile.__table__.create(test_engine)
     ReconciliationItem.__table__.create(test_engine)
 
@@ -490,33 +500,68 @@ def test_payment_from_another_biller_is_ignored(
     )
 
 
-def test_unknown_payment_flagged_for_resolution(
-    client,
-    biller,
-    engine,
-    uploaded_file,
-):
-    payment_id = create_payment(
-        engine,
-        biller,
-        state="Unknown",
-    )
-
-    response = client.post(
-        f"{BASE_URL}/{uploaded_file}/run"
-    )
-
-    assert response.status_code == 200
-
-    assert (
-        response.json()["items"][0]["resolution_status"]
-        == "RESOLVE_COMPLETED"
-    )
-
+@pytest.mark.parametrize("amount", ["100.00", "150.00"])
+def test_unknown_payment_resolution(client, biller, engine, uploaded_file, amount):
+    payment_id = create_payment(engine, biller, state="Unknown", amount=amount)
+    now = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
+    wallet_id = str(uuid4())
+    agent_id = str(uuid4())
+    agent_wallet_id = str(uuid4())
     with Session(engine) as db:
         payment = db.get(Payment, payment_id)
+        for user_id, role in ((payment.customer_id, "customer"), (agent_id, "agent")):
+            db.add(User(
+                id=user_id, full_name="Test User",
+                phone_number=f"01{uuid4().int % 10**9:09d}",
+                email=f"{uuid4().hex}@example.com", password_hash="test",
+                role=role, verification_level="basic", status="active", created_at=now,
+            ))
+        db.add(BillerService(
+            id=payment.service_id, biller_id=biller, code="TEST", name="Test",
+            required_fields_schema={}, is_active=True,
+        ))
+        db.flush()
+        db.add_all([
+            Wallet(id=wallet_id, user_id=payment.customer_id, currency="EGP", created_at=now),
+            Wallet(id=agent_wallet_id, user_id=agent_id, currency="EGP", created_at=now),
+        ])
+        payment.agent_id = agent_id
+        payment.agent_commission = Decimal("1.00")
+        db.flush()
+        adapter = WalletAdapter(db, FakeClock(now))
+        actor = AuditActor(actor_id=payment.customer_id, actor_role="CUSTOMER")
+        adapter.credit(UUID(wallet_id), Decimal("1000.00"), "Test funding",
+                       entry_type="TOP_UP", actor=actor)
+        adapter.hold(UUID(wallet_id), payment.total_amount, payment.reference, actor=actor)
+        db.commit()
 
-        assert payment.state == "Unknown"
+    for _ in range(2):
+        response = client.post(f"{BASE_URL}/{uploaded_file}/run")
+        assert response.status_code == 200
+        with Session(engine) as db:
+            payment = db.get(Payment, payment_id)
+            entries = db.query(LedgerEntry).filter(LedgerEntry.payment_id == payment_id).all()
+            types = [entry.entry_type for entry in entries]
+            adapter = WalletAdapter(db, FakeClock(now))
+            customer = adapter.get_balances(UUID(wallet_id))
+            agent = adapter.get_balances(UUID(agent_wallet_id))
+            assert types.count("HOLD") == 1
+            assert types.count("RELEASE") == 0
+            assert customer.available == Decimal("1000.00") - payment.total_amount
+            if amount == "100.00":
+                assert payment.state == "Completed"
+                assert types.count("CAPTURE") == 1
+                assert types.count("COMMISSION_CREDIT") == 1
+                assert customer.held == Decimal("0.00")
+                assert agent.available == Decimal("1.00")
+            else:
+                assert payment.state == "Unknown"
+                assert types.count("CAPTURE") == 0
+                assert types.count("COMMISSION_CREDIT") == 0
+                assert customer.held == payment.total_amount
+                assert agent.available == Decimal("0.00")
+                assert response.json()["items"][0]["resolution_status"] == "AMOUNT_MISMATCH"
+
 
 def test_report_before_reconciliation(
     client,
