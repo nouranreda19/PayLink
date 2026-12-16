@@ -22,6 +22,7 @@ from app.modules.notifications.domain.events import (
     PaymentRejected,
 )
 from app.modules.notifications.service.mock_providers import (
+    MockEmailProvider,
     MockPushProvider,
     MockSmsProvider,
 )
@@ -134,6 +135,8 @@ def create_notification_service(db) -> NotificationService:
         in {"1", "true", "yes", "on"},
         push_should_fail=os.getenv("PUSH_MOCK_SHOULD_FAIL", "false").strip().lower()
         in {"1", "true", "yes", "on"},
+        email_should_fail=os.getenv("EMAIL_MOCK_SHOULD_FAIL", "false").strip().lower()
+        in {"1", "true", "yes", "on"},
     )
 
     return NotificationService(
@@ -141,6 +144,7 @@ def create_notification_service(db) -> NotificationService:
         clock=SystemClock(),
         sms_provider=MockSmsProvider(config),
         push_provider=MockPushProvider(config),
+        email_provider=MockEmailProvider(config),
     )
 
 
