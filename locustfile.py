@@ -1,6 +1,7 @@
 
-from locust import HttpUser, task, constant_throughput
 from uuid import uuid4
+
+from locust import HttpUser, constant_throughput, task
 
 
 class BillerLoadTest(HttpUser):
