@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.modules.payments.models import Payment
@@ -86,10 +87,18 @@ class ReconciliationRepository:
                 Payment.biller_id == settlement_file.biller_id,
                 Payment.created_at >= start.astimezone(UTC),
                 Payment.created_at < end.astimezone(UTC),
-                Payment.state.in_([
-                    PaymentStatus.COMPLETED.value,
-                    PaymentStatus.UNKNOWN.value,
-                ]),
+                or_(
+                    Payment.state.in_([
+                        PaymentStatus.COMPLETED.value,
+                        PaymentStatus.UNKNOWN.value,
+                    ]),
+                    # Keep settlement-refunded payments visible on report retries.
+                    and_(
+                        Payment.state == PaymentStatus.REFUNDED.value,
+                        Payment.failure_reason
+                        == "Failure confirmed via settlement reconciliation",
+                    ),
+                ),
             )
             .all()
         )

@@ -48,7 +48,10 @@ def test_build_payment_service_publishes_through_rabbitmq_port(monkeypatch):
             self.events.append((routing_key, payload))
 
     publisher = RecordingPublisher()
-    monkeypatch.setattr("app.main.RabbitMQEventPublisher", lambda: publisher)
+    monkeypatch.setattr(
+    "app.modules.payments.factory.RabbitMQEventPublisher",
+    lambda: publisher,
+)
 
     try:
         now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
