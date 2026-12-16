@@ -1,4 +1,6 @@
-﻿from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.modules.accounts_wallet.api.router import (
     admin_router,
@@ -43,3 +45,19 @@ app.include_router(reporting_router)
 @app.get("/")
 def home() -> dict[str, str]:
     return {"message": "Welcome to PayLink"}
+
+
+@app.get("/health", tags=["Health"])
+def health(db=Depends(get_db)) -> dict[str, str]:  # noqa: B008
+    """Check whether the application can access its database."""
+    try:
+        db.execute(text("SELECT 1"))
+        return {
+            "status": "ok",
+            "database": "connected",
+        }
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable",
+        ) from exc

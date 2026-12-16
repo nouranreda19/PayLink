@@ -1,4 +1,5 @@
-﻿from decimal import Decimal
+﻿
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -59,7 +60,10 @@ def _seed_reference_tables(db) -> None:
 
 @pytest.fixture
 def env():
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+    )
     db = sessionmaker(bind=engine)()
     _seed_reference_tables(db)
     Base.metadata.create_all(bind=engine)
@@ -68,6 +72,7 @@ def env():
     wallet = FakeWalletPort()
     wallet.balances[UUID(WALLET_ID)] = Decimal("500.00")
     biller = FakeBillerPort()
+
     service = PaymentService(
         db=db,
         clock=clock,
@@ -78,13 +83,19 @@ def env():
         fraud_port=FakeFraudPort(),
         audit_service=FakeAuditService(),
     )
+
     yield service, db, clock, wallet, biller
     db.close()
 
 
-def _create_timeout_payment(service: PaymentService, biller: FakeBillerPort, key: str) -> str:
+def _create_timeout_payment(
+    service: PaymentService,
+    biller: FakeBillerPort,
+    key: str,
+) -> str:
     biller.next_inquiry_amount = Decimal("100.00")
     biller.next_pay_status = BillerPayStatus.TIMEOUT
+
     inq = service.inquire_bill(
         InquiryRequest(
             customer_id=CUST_ID,
@@ -93,6 +104,7 @@ def _create_timeout_payment(service: PaymentService, biller: FakeBillerPort, key
             input_fields={"account_number": "12345"},
         )
     )
+
     res = service.pay_bill(
         idempotency_key=key,
         req=PayBillRequest(
@@ -104,6 +116,7 @@ def _create_timeout_payment(service: PaymentService, biller: FakeBillerPort, key
             total_amount=inq.total_amount,
         ),
     )
+
     assert res.state == "Unknown"
     return res.reference
 
@@ -150,9 +163,10 @@ def test_retry_exhaustion_leaves_unknown_for_reconciliation(env):
 def test_callback_and_deadline_expiry(env):
     service, db, clock, wallet, biller = env
 
-    # 1. Async ACCEPTED payment resolved via late callback + duplicate ignored
+    # 1. Async ACCEPTED payment resolved via callback + duplicate ignored
     biller.next_inquiry_amount = Decimal("50.00")
     biller.next_pay_status = BillerPayStatus.ACCEPTED
+
     inq1 = service.inquire_bill(
         InquiryRequest(
             customer_id=CUST_ID,
@@ -161,6 +175,7 @@ def test_callback_and_deadline_expiry(env):
             input_fields={"phone": "01000000000"},
         )
     )
+
     p1 = service.pay_bill(
         idempotency_key="idem-cb-1",
         req=PayBillRequest(
@@ -172,8 +187,14 @@ def test_callback_and_deadline_expiry(env):
             total_amount=inq1.total_amount,
         ),
     )
+
     assert p1.state == "SentToBiller"
 
+    # Funds are held once before callback processing.
+    assert wallet.balances[UUID(WALLET_ID)] == Decimal("445.00")
+    assert wallet.held[UUID(WALLET_ID)] == Decimal("55.00")
+
+    # First successful callback.
     HandleBillerCallbackCommand(
         service=service,
         payment_ref=p1.reference,
@@ -182,6 +203,7 @@ def test_callback_and_deadline_expiry(env):
         payload_json={"status": "CONFIRMED"},
     ).execute()
 
+    # Duplicate callback with the same payment and external reference.
     HandleBillerCallbackCommand(
         service=service,
         payment_ref=p1.reference,
@@ -190,15 +212,30 @@ def test_callback_and_deadline_expiry(env):
         payload_json={"status": "CONFIRMED"},
     ).execute()
 
-    rec1 = db.query(Payment).filter(Payment.reference == p1.reference).one()
+    rec1 = db.query(Payment).filter(
+        Payment.reference == p1.reference
+    ).one()
+
     assert rec1.state == "Completed"
-    callbacks = db.query(BillerCallback).filter(BillerCallback.payment_id == rec1.id).all()
+
+    callbacks = (
+        db.query(BillerCallback)
+        .filter(BillerCallback.payment_id == rec1.id)
+        .all()
+    )
+
     assert len(callbacks) == 2
     assert callbacks[0].is_duplicate is False
     assert callbacks[1].is_duplicate is True
 
-    # 2. Second SentToBiller payment expires past 15m callback deadline -> auto-refunded
+    # The wallet must be captured exactly once.
+    assert wallet.balances[UUID(WALLET_ID)] == Decimal("445.00")
+    assert wallet.held[UUID(WALLET_ID)] == Decimal("0.00")
+
+    # 2. Second SentToBiller payment expires past 15m callback deadline.
+    # It must remain Unknown rather than being automatically refunded.
     biller.next_pay_status = BillerPayStatus.ACCEPTED
+
     p2 = service.pay_bill(
         idempotency_key="idem-exp-1",
         req=PayBillRequest(
@@ -210,9 +247,13 @@ def test_callback_and_deadline_expiry(env):
             total_amount=Decimal("55.00"),
         ),
     )
+
     clock.advance(minutes=16)
     ExpireCallbackDeadlineCommand(service, p2.reference).execute()
 
-    rec2 = db.query(Payment).filter(Payment.reference == p2.reference).one()
+    rec2 = db.query(Payment).filter(
+        Payment.reference == p2.reference
+    ).one()
+
     assert rec2.state == "Unknown"
     assert wallet.balances[UUID(WALLET_ID)] == Decimal("390.00")

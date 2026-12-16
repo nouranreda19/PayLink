@@ -89,7 +89,7 @@ jobs:
       - name: Run Ruff
         run: python -m ruff check .
 
-      - name: Run Tests with Domain Coverage
+      - name: Run Tests with Domain Logic Coverage
         env:
           AGENT_COMMISSION_RATE: "0.40"
           JWT_SECRET_KEY: "ci-only-test-secret-not-for-production-0123456789abcdef"
@@ -127,4 +127,8 @@ jobs:
           if-no-files-found: ignore
 
       - name: Build Docker Image
-        run: docker build -t paylink-app .
+        run: |
+          docker build \
+            -t paylink-app:${{ github.sha }} \
+            -t paylink-app:latest \
+            .

@@ -1,6 +1,7 @@
 
 services:
   app:
+    image: ${PAYLINK_IMAGE:-paylink-app:latest}
     build: .
     container_name: paylink-app
     env_file:
@@ -21,16 +22,28 @@ services:
       RABBITMQ_PORT: "5672"
       RABBITMQ_VHOST: "${RABBITMQ_VHOST:-/}"
       ELECTROCO_BASE_URL: "http://electroco:8001"
+      AQUACO_BASE_URL: "http://aquaco:8002"
+      TOPUPNET_BASE_URL: "http://topupnet:8003"
     ports:
       - "8000:8000"
     volumes:
       - ${SETTLEMENT_STORAGE_DIR:-./data/settlements}:/code/data/settlements
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     depends_on:
       db:
-        condition: service_started
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       electroco:
+        condition: service_healthy
+      aquaco:
+        condition: service_healthy
+      topupnet:
         condition: service_healthy
     restart: unless-stopped
 
@@ -128,7 +141,7 @@ services:
       EMAIL_MOCK_SHOULD_FAIL: "${EMAIL_MOCK_SHOULD_FAIL:-false}"
     depends_on:
       db:
-        condition: service_started
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
@@ -147,6 +160,34 @@ services:
       start_period: 5s
     restart: unless-stopped
 
+  aquaco:
+    build: .
+    container_name: paylink-aquaco
+    command: uvicorn mock_billers.aquaco.main:app --host 0.0.0.0 --port 8002
+    ports:
+      - "8002:8002"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8002/openapi.json"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  topupnet:
+    build: .
+    container_name: paylink-topupnet
+    command: uvicorn mock_billers.topupnet.main:app --host 0.0.0.0 --port 8003
+    ports:
+      - "8003:8003"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8003/openapi.json"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
   db:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: paylink-db
@@ -157,6 +198,23 @@ services:
       - "1433:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
+    healthcheck:
+      test:
+        - CMD
+        - /opt/mssql-tools18/bin/sqlcmd
+        - -S
+        - localhost
+        - -U
+        - sa
+        - -P
+        - "${DB_PASSWORD}"
+        - -C
+        - -Q
+        - "SELECT 1"
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
     restart: unless-stopped
 
   rabbitmq:
