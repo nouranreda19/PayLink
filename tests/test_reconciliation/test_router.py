@@ -502,14 +502,24 @@ def test_payment_from_another_biller_is_ignored(
 
 
 @pytest.mark.parametrize(
-    "amount, fail_report",
-    [("100.00", False), ("150.00", False), ("100.00", True)],
-    ids=["confirmed", "amount-mismatch", "report-recovery"],
+    "amount, fail_report, missing",
+    [
+        ("100.00", False, False),
+        ("150.00", False, False),
+        ("100.00", True, False),
+        ("100.00", False, True),
+        ("100.00", True, True),
+    ],
+    ids=["confirmed", "amount-mismatch", "report-recovery", "missing", "refund-recovery"],
 )
 def test_unknown_payment_resolution(
-    client, biller, engine, uploaded_file, amount, fail_report, monkeypatch, tmp_path
+    client, biller, engine, uploaded_file, amount, fail_report, missing, monkeypatch, tmp_path
 ):
-    payment_id = create_payment(engine, biller, state="Unknown", amount=amount)
+    payment_id = create_payment(
+        engine, biller, state="Unknown", amount=amount,
+        reference="PAY-MISSING" if missing else "PAY-001",
+    )
+    expected_state = "Refunded" if missing else "Completed"
     now = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
     wallet_id = str(uuid4())
     agent_id = str(uuid4())
@@ -547,7 +557,7 @@ def test_unknown_payment_resolution(
 
         def fail_replace_report(repository, file_id, items):
             assert file_id == uploaded_file
-            assert repository.db.get(Payment, payment_id).state == "Completed"
+            assert repository.db.get(Payment, payment_id).state == expected_state
             raise RuntimeError("Simulated report persistence failure")
 
         with monkeypatch.context() as patch:
@@ -562,11 +572,12 @@ def test_unknown_payment_resolution(
         assert client.get(f"{BASE_URL}/{uploaded_file}/report").status_code == 409
 
         with Session(engine) as db:
-            assert db.get(Payment, payment_id).state == "Completed"
+            assert db.get(Payment, payment_id).state == expected_state
             entries = db.query(LedgerEntry).filter(LedgerEntry.payment_id == payment_id).all()
             types = [entry.entry_type for entry in entries]
-            assert types.count("CAPTURE") == 1
-            assert types.count("COMMISSION_CREDIT") == 1
+            assert types.count("CAPTURE") == (0 if missing else 1)
+            assert types.count("COMMISSION_CREDIT") == (0 if missing else 1)
+            assert types.count("RELEASE") == (1 if missing else 0)
             assert db.query(ReconciliationItem).filter_by(
                 settlement_file_id=uploaded_file
             ).count() == 0
@@ -582,6 +593,22 @@ def test_unknown_payment_resolution(
             customer = adapter.get_balances(UUID(wallet_id))
             agent = adapter.get_balances(UUID(agent_wallet_id))
             assert types.count("HOLD") == 1
+            if missing:
+                assert payment.state == "Refunded"
+                assert types.count("RELEASE") == 1
+                assert types.count("CAPTURE") == 0
+                assert types.count("COMMISSION_CREDIT") == 0
+                assert customer.available == Decimal("1000.00")
+                assert customer.held == Decimal("0.00")
+                assert agent.available == Decimal("0.00")
+                history = db.query(PaymentStateHistory).filter_by(payment_id=payment_id).all()
+                assert [item.to_state for item in history].count("Failed") == 1
+                assert [item.to_state for item in history].count("Refunded") == 1
+                assert any(
+                    item["payment_id"] == payment_id and item["paylink_state"] == "Refunded"
+                    for item in response.json()["items"]
+                )
+                continue
             assert types.count("RELEASE") == 0
             assert customer.available == Decimal("1000.00") - payment.total_amount
             if amount == "100.00":

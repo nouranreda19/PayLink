@@ -104,20 +104,20 @@ class ReconciliationWorkflow:
             payments,
         )
 
-        confirmed_references = [
-            item.payment_reference
+        resolutions = [
+            (item.payment_reference, item.resolution_status == "RESOLVE_COMPLETED")
             for item in items
-            if item.resolution_status == "RESOLVE_COMPLETED"
+            if item.resolution_status in {"RESOLVE_COMPLETED", "RESOLVE_FAILED"}
         ]
 
-        if confirmed_references:
+        if resolutions:
             payment_service = create_payment_service(self.repository.db)
 
-            for reference in confirmed_references:
+            for reference, confirmed in resolutions:
                 ResolveSettlementPaymentCommand(
                     service=payment_service,
                     payment_ref=reference,
-                    confirmed=True,
+                    confirmed=confirmed,
                 ).execute()
 
             # Re-read committed payment states before producing the report.
