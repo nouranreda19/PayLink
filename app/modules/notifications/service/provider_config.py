@@ -7,3 +7,4 @@ class NotificationProviderConfig:
 
     sms_should_fail: bool = False
     push_should_fail: bool = False
+    email_should_fail: bool = False

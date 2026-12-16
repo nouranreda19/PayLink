@@ -32,6 +32,7 @@ class NotificationService:
         clock: Clock,
         sms_provider: NotificationProvider,
         push_provider: NotificationProvider,
+        email_provider: NotificationProvider,
         retry_interval: timedelta = timedelta(minutes=1),
     ) -> None:
         if retry_interval.total_seconds() <= 0:
@@ -43,6 +44,7 @@ class NotificationService:
         self.providers = {
             NotificationChannel.SMS.value: sms_provider,
             NotificationChannel.PUSH.value: push_provider,
+            NotificationChannel.EMAIL.value: email_provider,
         }
         self.retry_interval = retry_interval
 
@@ -66,6 +68,9 @@ class NotificationService:
             # The current mock uses the user ID as its recipient.
             # A real push provider will need a registered device token.
             return user.id
+
+        if notification.channel == NotificationChannel.EMAIL.value:
+            return user.email
 
         raise ValueError(
             f"Unsupported notification channel: {notification.channel}"
@@ -116,6 +121,7 @@ class NotificationService:
         for channel in (
             NotificationChannel.SMS,
             NotificationChannel.PUSH,
+            NotificationChannel.EMAIL,
         ):
             existing = self.repository.get_by_event_and_channel(
                 event_id=event.event_id,
