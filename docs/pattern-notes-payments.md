@@ -1,6 +1,6 @@
 # Design Pattern Notes — Payment Processing Module
 
-**Author:** Noorhan (Payment Processing & Product Lead)  
+**Author:** Noor (Payment Processing & Product Lead)  
 **Module:** `app/modules/payments/`  
 **Patterns Covered:** State Pattern (`PaymentLifecycle`) & Command Pattern (`PaymentCommand` hierarchy)
 
