@@ -4,6 +4,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
+from app.modules.payments.locking import get_payment_for_update
 from app.modules.payments.models import BillerCallback, Payment
 from app.modules.payments.service import PaymentNotFoundError, PaymentService
 from app.modules.payments.state_machine import PaymentLifecycle, PaymentStatus
@@ -28,56 +29,61 @@ class RetryUnknownPaymentCommand(PaymentCommand):
         self.payment_ref = payment_ref
 
     def execute(self) -> None:
-        payment = (
-            self.service.db.query(Payment)
-            .filter(Payment.reference == self.payment_ref)
-            .one_or_none()
-        )
-        if payment is None:
-            raise PaymentNotFoundError(f"Payment '{self.payment_ref}' not found.")
-
-        if payment.state != PaymentStatus.UNKNOWN.value:
-            return
-
-        info = self.service.catalog_port.validate_and_get_service(
-            biller_id=UUID(payment.biller_id),
-            service_id=UUID(payment.service_id),
-            input_fields=payment.customer_inputs,
-        )
-
-        lifecycle = PaymentLifecycle(
-            payment_ref=payment.reference,
-            clock=self.service.clock,
-            initial_status=PaymentStatus.UNKNOWN,
-        )
-
-        result = self.service.biller_port.query_status(
-            biller_code=info.biller_code,
-            payment_ref=payment.reference,
-        )
-
-        if result.status == BillerPayStatus.CONFIRMED:
-            self.service._complete_payment(
-                payment,
-                lifecycle,
-                f"Confirmed on status retry #{payment.retry_count + 1}",
-                "RETRY_WORKER",
+        try:
+            payment = get_payment_for_update(
+                self.service.db,
+                self.payment_ref,
             )
-            return
+            if payment is None:
+                raise PaymentNotFoundError(f"Payment '{self.payment_ref}' not found.")
 
-        if result.status == BillerPayStatus.REFUSED:
-            self.service._fail_and_refund_payment(
-                payment,
-                lifecycle,
-                result.reason or f"Refused on status retry #{payment.retry_count + 1}",
-                "RETRY_WORKER",
+            if payment.state != PaymentStatus.UNKNOWN.value:
+                self.service.db.rollback()
+                return
+
+            info = self.service.catalog_port.validate_and_get_service(
+                biller_id=UUID(payment.biller_id),
+                service_id=UUID(payment.service_id),
+                input_fields=payment.customer_inputs,
             )
-            return
 
-        # Still unresolved (TIMEOUT / ACCEPTED)
-        payment.retry_count += 1
-        payment.updated_at = self.service.clock.now()
-        self.service.db.commit()
+            lifecycle = PaymentLifecycle(
+                payment_ref=payment.reference,
+                clock=self.service.clock,
+                initial_status=PaymentStatus.UNKNOWN,
+            )
+
+            result = self.service.biller_port.query_status(
+                biller_code=info.biller_code,
+                payment_ref=payment.reference,
+            )
+
+            if result.status == BillerPayStatus.CONFIRMED:
+                self.service._complete_payment(
+                    payment,
+                    lifecycle,
+                    f"Confirmed on status retry #{payment.retry_count + 1}",
+                    "RETRY_WORKER",
+                )
+                return
+
+            if result.status == BillerPayStatus.REFUSED:
+                self.service._fail_and_refund_payment(
+                    payment,
+                    lifecycle,
+                    result.reason or f"Refused on status retry #{payment.retry_count + 1}",
+                    "RETRY_WORKER",
+                )
+                return
+
+            # Still unresolved (TIMEOUT / ACCEPTED)
+            payment.retry_count += 1
+            payment.updated_at = self.service.clock.now()
+            self.service.db.commit()
+        except Exception:
+            self.service.db.rollback()
+            raise
+
 
 
 class HandleBillerCallbackCommand(PaymentCommand):
@@ -100,69 +106,75 @@ class HandleBillerCallbackCommand(PaymentCommand):
         self.reason = reason
 
     def execute(self) -> None:
-        payment = (
-            self.service.db.query(Payment)
-            .filter(Payment.reference == self.payment_ref)
-            .one_or_none()
-        )
-        if payment is None:
-            raise PaymentNotFoundError(f"Payment '{self.payment_ref}' not found.")
-
-        now = self.service.clock.now()
-        is_terminal = payment.state not in (
-            PaymentStatus.SENT_TO_BILLER.value,
-            PaymentStatus.UNKNOWN.value,
-        )
-        is_duplicate = any(
-            cb.external_ref == self.external_ref and cb.raw_status == self.status.value
-            for cb in payment.callbacks
-            if self.external_ref
-        ) or is_terminal
-        is_conflicting = (
-            payment.state == PaymentStatus.COMPLETED.value
-            and self.status == BillerPayStatus.REFUSED
-        ) or (
-            payment.state in (PaymentStatus.FAILED.value, PaymentStatus.REFUNDED.value)
-            and self.status == BillerPayStatus.CONFIRMED
-        )
-
-        self.service.db.add(
-            BillerCallback(
-                id=str(uuid.uuid4()),
-                payment_id=payment.id,
-                external_ref=self.external_ref,
-                raw_status=self.status.value,
-                payload_json=self.payload_json,
-                is_duplicate=is_duplicate,
-                is_conflicting=is_conflicting,
-                received_at=now,
+        try:
+            payment = get_payment_for_update(
+                self.service.db,
+                self.payment_ref,
             )
-        )
+            if payment is None:
+                raise PaymentNotFoundError(f"Payment '{self.payment_ref}' not found.")
 
-        if is_terminal:
-            self.service.db.commit()
-            return
-
-        lifecycle = PaymentLifecycle(
-            payment_ref=payment.reference,
-            clock=self.service.clock,
-            initial_status=PaymentStatus(payment.state),
-        )
-
-        if self.status == BillerPayStatus.CONFIRMED:
-            self.service._complete_payment(
-                payment,
-                lifecycle,
-                "Confirmed via asynchronous biller callback",
-                "BILLER_CALLBACK",
+            now = self.service.clock.now()
+            is_terminal = payment.state not in (
+                PaymentStatus.SENT_TO_BILLER.value,
+                PaymentStatus.UNKNOWN.value,
             )
-        elif self.status == BillerPayStatus.REFUSED:
-            self.service._fail_and_refund_payment(
-                payment,
-                lifecycle,
-                self.reason or "Refused via asynchronous biller callback",
-                "BILLER_CALLBACK",
+            is_duplicate = any(
+                cb.external_ref == self.external_ref and cb.raw_status == self.status.value
+                for cb in payment.callbacks
+                if self.external_ref
+            ) or is_terminal
+            is_conflicting = (
+                payment.state == PaymentStatus.COMPLETED.value
+                and self.status == BillerPayStatus.REFUSED
+            ) or (
+                payment.state in (PaymentStatus.FAILED.value, PaymentStatus.REFUNDED.value)
+                and self.status == BillerPayStatus.CONFIRMED
             )
+
+            self.service.db.add(
+                BillerCallback(
+                    id=str(uuid.uuid4()),
+                    payment_id=payment.id,
+                    external_ref=self.external_ref,
+                    raw_status=self.status.value,
+                    payload_json=self.payload_json,
+                    is_duplicate=is_duplicate,
+                    is_conflicting=is_conflicting,
+                    received_at=now,
+                )
+            )
+
+            if is_terminal:
+                self.service.db.commit()
+                return
+
+            lifecycle = PaymentLifecycle(
+                payment_ref=payment.reference,
+                clock=self.service.clock,
+                initial_status=PaymentStatus(payment.state),
+            )
+
+            if self.status == BillerPayStatus.CONFIRMED:
+                self.service._complete_payment(
+                    payment,
+                    lifecycle,
+                    "Confirmed via asynchronous biller callback",
+                    "BILLER_CALLBACK",
+                )
+            elif self.status == BillerPayStatus.REFUSED:
+                self.service._fail_and_refund_payment(
+                    payment,
+                    lifecycle,
+                    self.reason or "Refused via asynchronous biller callback",
+                    "BILLER_CALLBACK",
+                )
+            else:
+                self.service.db.commit()
+        except Exception:
+            self.service.db.rollback()
+            raise
+
 
 
 class ExpireCallbackDeadlineCommand(PaymentCommand):
@@ -173,39 +185,45 @@ class ExpireCallbackDeadlineCommand(PaymentCommand):
         self.payment_ref = payment_ref
 
     def execute(self) -> None:
-        payment = (
-            self.service.db.query(Payment)
-            .filter(Payment.reference == self.payment_ref)
-            .one_or_none()
-        )
-        if payment is None:
-            raise PaymentNotFoundError(f"Payment '{self.payment_ref}' not found.")
+        try:
+            payment = get_payment_for_update(
+                self.service.db,
+                self.payment_ref,
+            )
+            if payment is None:
+                raise PaymentNotFoundError(f"Payment '{self.payment_ref}' not found.")
 
-        if payment.state != PaymentStatus.SENT_TO_BILLER.value:
-            return
+            if payment.state != PaymentStatus.SENT_TO_BILLER.value:
+                self.service.db.rollback()
+                return
 
-        now = self.service.clock.now()
-        created = payment.created_at
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=now.tzinfo)
-        if now < created + self.service.get_callback_timeout():
-            return
+            now = self.service.clock.now()
+            created = payment.created_at
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=now.tzinfo)
+            if now < created + self.service.get_callback_timeout():
+                self.service.db.rollback()
+                return
 
-        lifecycle = PaymentLifecycle(
-            payment_ref=payment.reference,
-            clock=self.service.clock,
-            initial_status=PaymentStatus(payment.state),
-        )
-        payment.unknown_since = now
-        lifecycle.timeout(
-            reason="Async callback deadline expired; moved to Unknown with funds held"
-        )
-        self.service._persist_transitions(
-            payment,
-            lifecycle,
-            triggered_by="DEADLINE_WORKER",
-        )
-        self.service.db.commit()
+            lifecycle = PaymentLifecycle(
+                payment_ref=payment.reference,
+                clock=self.service.clock,
+                initial_status=PaymentStatus(payment.state),
+            )
+            payment.unknown_since = now
+            lifecycle.timeout(
+                reason="Async callback deadline expired; moved to Unknown with funds held"
+            )
+            self.service._persist_transitions(
+                payment,
+                lifecycle,
+                triggered_by="DEADLINE_WORKER",
+            )
+            self.service.db.commit()
+        except Exception:
+            self.service.db.rollback()
+            raise
+
 
 
 class PaymentCommandInvoker:
@@ -272,38 +290,42 @@ class ResolveSettlementPaymentCommand(PaymentCommand):
         self.confirmed = confirmed
 
     def execute(self) -> None:
-        payment = (
-            self.service.db.query(Payment)
-            .filter(Payment.reference == self.payment_ref)
-            .one_or_none()
-        )
-
-        if payment is None:
-            raise PaymentNotFoundError(
-                f"Payment '{self.payment_ref}' not found."
+        try:
+            payment = get_payment_for_update(
+                self.service.db,
+                self.payment_ref,
             )
 
-        if payment.state != PaymentStatus.UNKNOWN.value:
-            return
+            if payment is None:
+                raise PaymentNotFoundError(
+                    f"Payment '{self.payment_ref}' not found."
+                )
 
-        lifecycle = PaymentLifecycle(
-            payment_ref=payment.reference,
-            clock=self.service.clock,
-            initial_status=PaymentStatus.UNKNOWN,
-        )
+            if payment.state != PaymentStatus.UNKNOWN.value:
+                self.service.db.rollback()
+                return
 
-        if self.confirmed:
-            self.service._complete_payment(
+            lifecycle = PaymentLifecycle(
+                payment_ref=payment.reference,
+                clock=self.service.clock,
+                initial_status=PaymentStatus.UNKNOWN,
+            )
+
+            if self.confirmed:
+                self.service._complete_payment(
+                    payment,
+                    lifecycle,
+                    "Confirmed via settlement reconciliation",
+                    "RECONCILIATION",
+                )
+                return
+
+            self.service._fail_and_refund_payment(
                 payment,
                 lifecycle,
-                "Confirmed via settlement reconciliation",
+                "Failure confirmed via settlement reconciliation",
                 "RECONCILIATION",
             )
-            return
-
-        self.service._fail_and_refund_payment(
-            payment,
-            lifecycle,
-            "Failure confirmed via settlement reconciliation",
-            "RECONCILIATION",
-        )
+        except Exception:
+            self.service.db.rollback()
+            raise
