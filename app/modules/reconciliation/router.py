@@ -14,11 +14,15 @@ from fastapi import (
     status,
 )
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.modules.accounts_wallet.models import User
 from app.modules.biller_catalog.models import Biller
+from app.modules.reconciliation.events import SettlementFileReceived
+from app.modules.reconciliation.locking import SettlementLockError, settlement_file_lock
 from app.modules.reconciliation.models import SettlementFile
 from app.modules.reconciliation.parser import parse_settlement_csv
+from app.modules.reconciliation.publisher import ReconciliationPublisher
 from app.modules.reconciliation.report import ReconciliationReportService
 from app.modules.reconciliation.repository import ReconciliationRepository
 from app.modules.reconciliation.schemas import (
@@ -30,7 +34,7 @@ from app.modules.reconciliation.workflow import (
     ReconciliationWorkflow,
     SettlementFileNotFoundError,
 )
-from app.shared.database import get_db
+from app.shared.database import engine, get_db
 from app.shared.security.dependencies import require_roles
 
 logger = logging.getLogger(__name__)
@@ -153,6 +157,31 @@ async def upload_settlement_file(
         storage.delete(file_id)
         raise
 
+    event = SettlementFileReceived(
+        settlement_file_id=file_id,
+    )
+
+    try:
+        publisher = ReconciliationPublisher()
+
+        await run_in_threadpool(
+            publisher.publish_settlement_received,
+            event,
+        )
+
+        logger.info(
+            "SettlementFileReceived published for file %s",
+            file_id,
+        )
+
+    except Exception:
+        logger.exception(
+            "Failed to publish SettlementFileReceived "
+            "for file %s. File remains available "
+            "for scheduled reconciliation.",
+            file_id,
+        )
+
     return settlement_file
 
 
@@ -178,9 +207,15 @@ def run_reconciliation(
     )
 
     try:
-        return workflow.process_existing_file(
-            str(file_id)
-        )
+        with settlement_file_lock(engine, str(file_id)):
+            if storage.is_processed(str(file_id)):
+                if repository.get_settlement_file(str(file_id)) is None:
+                    raise HTTPException(status_code=404, detail="Settlement file not found")
+                return ReconciliationReportService(repository).get_report(str(file_id))
+            return workflow.process_existing_file(str(file_id))
+
+    except SettlementLockError as exc:
+        raise HTTPException(status_code=503, detail="Settlement lock unavailable") from exc
 
     except SettlementFileNotFoundError as exc:
         raise HTTPException(

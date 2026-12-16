@@ -1,6 +1,8 @@
 from datetime import date, datetime
 from uuid import uuid4
 
+from app.modules.payments.commands import ResolveSettlementPaymentCommand
+from app.modules.payments.factory import create_payment_service
 from app.modules.payments.models import Payment
 from app.modules.reconciliation.models import SettlementFile
 from app.modules.reconciliation.parser import parse_settlement_csv
@@ -101,6 +103,30 @@ class ReconciliationWorkflow:
             records,
             payments,
         )
+
+        resolutions = [
+            (item.payment_reference, item.resolution_status == "RESOLVE_COMPLETED")
+            for item in items
+            if item.resolution_status in {"RESOLVE_COMPLETED", "RESOLVE_FAILED"}
+        ]
+
+        if resolutions:
+            payment_service = create_payment_service(self.repository.db)
+
+            for reference, confirmed in resolutions:
+                ResolveSettlementPaymentCommand(
+                    service=payment_service,
+                    payment_ref=reference,
+                    confirmed=confirmed,
+                ).execute()
+
+            # Re-read committed payment states before producing the report.
+            self.repository.db.expire_all()
+            payments = self.repository.get_payments_for_settlement(
+                settlement_file,
+                references,
+            )
+            items = match_payments(file_id, records, payments)
 
         self.repository.replace_report(
             file_id,

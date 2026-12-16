@@ -13,6 +13,15 @@
       "auto_delete": false,
       "internal": false,
       "arguments": {}
+    },
+    {
+      "name": "reconciliation.dlx",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
     }
   ],
   "queues": [
@@ -25,6 +34,30 @@
     },
     {
       "name": "reconciliation.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "reconciliation.settlement.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "reconciliation.dlx",
+        "x-dead-letter-routing-key": "reconciliation.failed"
+      }
+    },
+    {
+      "name": "reconciliation.completed.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "reconciliation.dead.queue",
       "vhost": "/",
       "durable": true,
       "auto_delete": false,
@@ -70,6 +103,30 @@
       "destination": "reconciliation.queue",
       "destination_type": "queue",
       "routing_key": "payment.failed",
+      "arguments": {}
+    },
+    {
+      "source": "payment.events",
+      "vhost": "/",
+      "destination": "reconciliation.settlement.queue",
+      "destination_type": "queue",
+      "routing_key": "settlement.file.received",
+      "arguments": {}
+    },
+    {
+      "source": "payment.events",
+      "vhost": "/",
+      "destination": "reconciliation.completed.queue",
+      "destination_type": "queue",
+      "routing_key": "reconciliation.completed",
+      "arguments": {}
+    },
+    {
+      "source": "reconciliation.dlx",
+      "vhost": "/",
+      "destination": "reconciliation.dead.queue",
+      "destination_type": "queue",
+      "routing_key": "reconciliation.failed",
       "arguments": {}
     }
   ]

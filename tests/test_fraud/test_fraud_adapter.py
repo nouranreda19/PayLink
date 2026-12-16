@@ -23,7 +23,9 @@ def fraud_env():
 
     yield db, clock, adapter, user_id, biller_id, service_id
 
+    engine = db.get_bind()
     db.close()
+    engine.dispose()
 
 
 def add_payment(env, amount, state, created_at):

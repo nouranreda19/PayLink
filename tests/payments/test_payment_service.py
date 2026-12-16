@@ -1,4 +1,4 @@
-from decimal import Decimal
+﻿from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -123,6 +123,7 @@ def db_session():
         yield session
     finally:
         session.close()
+        engine.dispose()
 
 
 @pytest.fixture
