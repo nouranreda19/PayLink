@@ -2,6 +2,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -340,6 +341,161 @@ def test_real_agent_commission_credit(monkeypatch) -> None:
 
         assert response.status_code == 200
         assert agent_balance() == Decimal("2.00")
+
+    finally:
+        engine = db.get_bind()
+        db.close()
+        engine.dispose()
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_real_settlement_resolution(confirmed: bool) -> None:
+    from app.modules.payments.commands import (
+        ExpireCallbackDeadlineCommand,
+        ResolveSettlementPaymentCommand,
+    )
+    from app.modules.payments.models import Payment
+
+    db, clock, config_service, user_id, biller_id, service_id = (
+        _setup_env()
+    )
+
+    try:
+        service = PaymentService(
+            db=db,
+            clock=clock,
+            wallet_port=WalletAdapter(db=db, clock=clock),
+            biller_port=StubGatewayBiller(),
+            catalog_port=CatalogService(db),
+            fee_port=FeeService(db),
+            fraud_port=ConfigFraudAdapter(
+                db=db,
+                clock=clock,
+                config_service=config_service,
+            ),
+            audit_service=AuditAdapter(db, clock),
+            config_service=config_service,
+        )
+
+        test_app = FastAPI()
+        test_app.include_router(payments_router)
+
+        def override_service():
+            return service
+
+        test_app.dependency_overrides[get_payment_service] = (
+            override_service
+        )
+
+        client = TestClient(test_app)
+
+        wallet = (
+            db.query(Wallet)
+            .filter(Wallet.user_id == user_id)
+            .one()
+        )
+
+        def balances():
+            entries = (
+                db.query(LedgerEntry)
+                .filter(LedgerEntry.wallet_id == wallet.id)
+                .all()
+            )
+
+            available = sum(
+                (entry.available_delta for entry in entries),
+                Decimal("0.00"),
+            )
+
+            held = sum(
+                (entry.held_delta for entry in entries),
+                Decimal("0.00"),
+            )
+
+            return available, held
+
+        assert balances() == (
+            Decimal("20000.00"),
+            Decimal("0.00"),
+        )
+
+        response = client.post(
+            "/api/v1/payments/pay",
+            headers={"Idempotency-Key": "settlement-resolution"},
+            json={
+                "customer_id": user_id,
+                "biller_id": biller_id,
+                "service_id": service_id,
+                "customer_inputs": {
+                    "phone_number": "01012345678"
+                },
+                "bill_amount": "100.00",
+                "total_amount": "105.00",
+            },
+        )
+
+        assert response.status_code == 201
+        assert response.json()["state"] == "SentToBiller"
+
+        payment_ref = response.json()["reference"]
+
+        assert balances() == (
+            Decimal("19895.00"),
+            Decimal("105.00"),
+        )
+
+        clock.advance(
+            service.get_callback_timeout()
+            + timedelta(seconds=1)
+        )
+
+        ExpireCallbackDeadlineCommand(
+            service,
+            payment_ref,
+        ).execute()
+
+        payment = (
+            db.query(Payment)
+            .filter(Payment.reference == payment_ref)
+            .one()
+        )
+
+        assert payment.state == "Unknown"
+
+        command = ResolveSettlementPaymentCommand(
+            service=service,
+            payment_ref=payment_ref,
+            confirmed=confirmed,
+        )
+
+        command.execute()
+
+        db.refresh(payment)
+
+        if confirmed:
+            assert payment.state == "Completed"
+
+            expected_balances = (
+                Decimal("19895.00"),
+                Decimal("0.00"),
+            )
+        else:
+            assert payment.state == "Refunded"
+
+            expected_balances = (
+                Decimal("20000.00"),
+                Decimal("0.00"),
+            )
+
+        assert balances() == expected_balances
+
+        entry_count = db.query(LedgerEntry).count()
+
+        # Repeated resolution must not create new ledger entries.
+        command.execute()
+
+        assert balances() == expected_balances
+        assert db.query(LedgerEntry).count() == entry_count
 
     finally:
         engine = db.get_bind()
