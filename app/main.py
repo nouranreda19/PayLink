@@ -1,6 +1,9 @@
-from fastapi import Depends, FastAPI
+﻿from fastapi import Depends, FastAPI
 
-from app.modules.accounts_wallet.api.router import auth_router
+from app.modules.accounts_wallet.api.router import (
+    admin_router,
+    auth_router,
+)
 from app.modules.accounts_wallet.api.router import router as wallet_router
 from app.modules.biller_catalog.router import router as catalog_router
 from app.modules.fees.router import router as fees_router
@@ -27,6 +30,7 @@ def build_payment_service(
 app.dependency_overrides[get_payment_service] = build_payment_service
 
 app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(wallet_router)
 app.include_router(payments_router)
 app.include_router(catalog_router)
