@@ -1,3 +1,4 @@
+
 name: PayLink CI
 
 on:
@@ -88,12 +89,42 @@ jobs:
       - name: Run Ruff
         run: python -m ruff check .
 
-      - name: Run Tests
+      - name: Run Tests with Domain Coverage
         env:
           AGENT_COMMISSION_RATE: "0.40"
           JWT_SECRET_KEY: "ci-only-test-secret-not-for-production-0123456789abcdef"
           DATABASE_URL: "mssql+pyodbc://sa:PayLink_CI_Test_2026!@localhost:1433/PayLink_WalletConcurrencyTest?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes"
-        run: python -m pytest
+        run: |
+          python -m pytest \
+            --cov=app.modules.accounts_wallet.domain \
+            --cov=app.modules.accounts_wallet.service \
+            --cov=app.modules.payments.service \
+            --cov=app.modules.payments.commands \
+            --cov=app.modules.payments.state_machine \
+            --cov=app.modules.fraud \
+            --cov=app.modules.fees.fee_tier_service \
+            --cov=app.modules.fees.promotion_service \
+            --cov=app.modules.fees.service \
+            --cov=app.modules.fees.strategies \
+            --cov=app.modules.notifications.domain \
+            --cov=app.modules.notifications.service \
+            --cov=app.modules.biller_catalog.service \
+            --cov=app.modules.reconciliation.events \
+            --cov=app.modules.reconciliation.parser \
+            --cov=app.modules.reconciliation.report \
+            --cov=app.modules.reconciliation.service \
+            --cov=app.modules.reconciliation.workflow \
+            --cov-report=term-missing \
+            --cov-report=html \
+            --cov-fail-under=70.1
+
+      - name: Upload Coverage Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: domain-coverage-report
+          path: htmlcov/
+          if-no-files-found: ignore
 
       - name: Build Docker Image
         run: docker build -t paylink-app .

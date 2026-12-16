@@ -218,7 +218,9 @@ def test_real_adapters_end_to_end_topupnet_callback_and_limits() -> None:
         assert resp_cb.status_code == 200
         assert resp_cb.json()["state"] == "Completed"
     finally:
+        engine = db.get_bind()
         db.close()
+        engine.dispose()
 
 
 def test_real_agent_commission_credit(monkeypatch) -> None:
@@ -340,4 +342,6 @@ def test_real_agent_commission_credit(monkeypatch) -> None:
         assert agent_balance() == Decimal("2.00")
 
     finally:
+        engine = db.get_bind()
         db.close()
+        engine.dispose()
