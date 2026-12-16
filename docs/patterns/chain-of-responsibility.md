@@ -107,4 +107,3 @@ The adapter loads the customer/configuration, obtains the total and count from `
 ### Final verification
 
 The SQL Server-backed GitHub Actions run reported **586 passed, 3 warnings**, **90.05% domain-logic statement coverage** (required threshold: 70.1%), successful Ruff checks and a successful Docker image build. No tests were skipped in that run. See [CI run 49877056176](https://github.com/nouranreda19/PayLink/actions/runs/49877056176). This domain coverage is not whole-application coverage.
-
