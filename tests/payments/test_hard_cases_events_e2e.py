@@ -32,6 +32,7 @@ from app.shared.database import Base
 from app.shared.ports.audit_service import AuditActor
 from app.shared.ports.biller_port import BillerPayStatus
 from app.shared.ports.event_publisher_port import NoOpEventPublisher
+from app.shared.security.dependencies import get_current_user
 from tests.payments.fakes import FakeBillerPort
 
 
@@ -522,6 +523,11 @@ def test_support_search_agent_payment_and_broker_events_e2e(e2e_env):
     biller.next_pay_status = BillerPayStatus.CONFIRMED
 
     app.dependency_overrides[get_payment_service] = lambda: svc
+
+    app.dependency_overrides[get_current_user] = lambda: {
+    "id": "support-e2e-user",
+    "role": "support",
+}
 
     try:
         client = TestClient(app)
