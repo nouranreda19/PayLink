@@ -207,3 +207,9 @@ erDiagram
         json metadata_json
         timestamp created_at
     }
+
+%% Phase 2 Schema Alignment Note (2026-12-16):
+%% - Aligned with SQLAllchemy models & Alembic migrations (f77a4846773e & d1d004540185).
+%% - Bill inquiries (US-07) are executed as stateless read/quote operations via BillerPort & FeePort;
+%%   no bill_inquiries table is persisted to avoid unbounded orphan rows for unconfirmed previews.
+%% - PAYMENTS stores biller_id, service_id, customer_inputs (JSON), retry_count, and unknown_since directly.
