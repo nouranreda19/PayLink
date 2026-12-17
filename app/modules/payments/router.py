@@ -1,4 +1,8 @@
-﻿from typing import Annotated
+﻿import hashlib
+import hmac
+import json
+import os
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
@@ -39,6 +43,39 @@ class BillerCallbackPayload(BaseModel):
     reason: str | None = None
     message: str | None = None
     error_code: str | None = None
+
+
+def verify_topupnet_callback(
+    biller_code: str,
+    payload: dict,
+    signature: str | None,
+) -> bool:
+    """Verify the HMAC-SHA256 signature sent by TopUpNet."""
+
+    if biller_code.upper() != "TOPUP_NET":
+        return False
+
+    secret = os.getenv("TOPUP_NET_CALLBACK_SECRET")
+
+    if not secret or not signature:
+        return False
+
+    body = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    path = f"/api/v1/payments/callbacks/{biller_code}"
+    message = f"POST\n{path}\n{body}"
+
+    expected = hmac.new(
+        secret.encode("utf-8"),
+        message.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    return hmac.compare_digest(expected, signature)
 
 
 def get_payment_service() -> PaymentService:
@@ -99,9 +136,24 @@ def handle_biller_callback(
     biller_code: str,
     payload: BillerCallbackPayload,
     service: Annotated[PaymentService, Depends(get_payment_service)],
+    signature: Annotated[
+        str | None,
+        Header(alias="X-TopUpNet-Signature"),
+    ] = None,
 ) -> PaymentResponse:
+    raw_dict = payload.model_dump(mode="json", exclude_unset=True)
+
+    if not verify_topupnet_callback(
+        biller_code,
+        raw_dict,
+        signature,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing biller callback signature.",
+        )
+
     try:
-        raw_dict = payload.model_dump(mode="json")
         normalized = TopUpNetAdapter.normalize_callback(raw_dict)
         HandleBillerCallbackCommand(
             service=service,

@@ -1,7 +1,12 @@
 
 import asyncio
+import hashlib
+import hmac
+import json
+import os
 from decimal import Decimal
 from typing import Literal
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException
@@ -15,17 +20,11 @@ app = FastAPI(title="TopUpNet Mock Server")
 # --------------------------------------------------
 
 class BehaviorConfig(BaseModel):
-    # The result TopUpNet will send in its callback.
     callback_status: Literal["success", "failed"] = "success"
-
-    # Simulate the callback arriving minutes later.
-    # Set a smaller value during testing.
     callback_delay_seconds: int = Field(default=120, ge=0)
 
 
 behavior = BehaviorConfig()
-
-# Store simulated payment information.
 payment_records: dict[str, dict] = {}
 
 
@@ -46,7 +45,6 @@ class TopUpRequest(BaseModel):
 
 def build_callback(payment_ref: str) -> dict:
     payment = payment_records[payment_ref]
-
     is_success = payment["callback_status"] == "success"
 
     return {
@@ -58,14 +56,34 @@ def build_callback(payment_ref: str) -> dict:
 
 
 # --------------------------------------------------
-# 4. SEND CALLBACK TO PAYLINK
+# 4. SIGN AND SEND CALLBACK TO PAYLINK
 # --------------------------------------------------
+
+def sign_callback(callback_url: str, payload: dict) -> str:
+    secret = os.getenv("TOPUP_NET_CALLBACK_SECRET")
+    if not secret:
+        raise RuntimeError("TOPUP_NET_CALLBACK_SECRET is not configured")
+
+    body = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    path = urlparse(callback_url).path
+    message = f"POST\n{path}\n{body}"
+
+    return hmac.new(
+        secret.encode("utf-8"),
+        message.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
 
 async def deliver_callback(payment_ref: str) -> None:
     """Send the final result to PayLink's callback URL."""
 
     payment = payment_records.get(payment_ref)
-
     if payment is None:
         return
 
@@ -73,19 +91,22 @@ async def deliver_callback(payment_ref: str) -> None:
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
+            signature = sign_callback(
+                payment["callback_url"],
+                callback_payload,
+            )
+
             response = await client.post(
                 payment["callback_url"],
                 json=callback_payload,
+                headers={"X-TopUpNet-Signature": signature},
             )
-
             response.raise_for_status()
 
         payment["callback_delivered"] = True
         payment["callback_error"] = None
 
     except httpx.HTTPError as exc:
-        # Keep the error for inspection.
-        # We do not change the payment result here.
         payment["callback_delivered"] = False
         payment["callback_error"] = str(exc)
 
@@ -94,9 +115,7 @@ async def deliver_callback_after_delay(payment_ref: str) -> None:
     """Wait before sending the asynchronous callback."""
 
     delay = payment_records[payment_ref]["callback_delay_seconds"]
-
     await asyncio.sleep(delay)
-
     await deliver_callback(payment_ref)
 
 
@@ -109,7 +128,6 @@ def set_behavior(config: BehaviorConfig):
     """Configure the callback result and delivery delay."""
 
     global behavior
-
     behavior = config
 
     return {
@@ -127,20 +145,12 @@ def create_topup(
     request: TopUpRequest,
     background_tasks: BackgroundTasks,
 ):
-    """
-    Accept a top-up request immediately.
-
-    The final result is delivered later through
-    the callback URL.
-    """
+    """Accept a top-up request and deliver its result later."""
 
     payment_ref = request.payment_ref
 
-    # Avoid scheduling a second callback for the same
-    # reference in this mock server.
     if payment_ref in payment_records:
         existing = payment_records[payment_ref]
-
         return {
             "payment_ref": payment_ref,
             "biller_ref": existing["biller_ref"],
@@ -149,8 +159,6 @@ def create_topup(
 
     biller_ref = f"TOPUP-{payment_ref}"
 
-    # Save the payment and the behavior configuration
-    # that applies to this particular request.
     payment_records[payment_ref] = {
         "payment_ref": payment_ref,
         "biller_ref": biller_ref,
@@ -163,14 +171,11 @@ def create_topup(
         "callback_error": None,
     }
 
-    # Schedule the callback without making the customer
-    # wait for the final result.
     background_tasks.add_task(
         deliver_callback_after_delay,
         payment_ref,
     )
 
-    # TopUpNet responds immediately with ACCEPTED.
     return {
         "payment_ref": payment_ref,
         "biller_ref": biller_ref,
@@ -179,7 +184,7 @@ def create_topup(
 
 
 # --------------------------------------------------
-# 7. RESEND A CALLBACK FOR DUPLICATE-CALLBACK TESTS
+# 7. RESEND A CALLBACK
 # --------------------------------------------------
 
 @app.post("/admin/resend-callback/{payment_ref}")
@@ -195,7 +200,6 @@ def resend_callback(
             detail="Payment reference not found",
         )
 
-    # Send the same callback payload again.
     background_tasks.add_task(
         deliver_callback,
         payment_ref,
@@ -208,7 +212,7 @@ def resend_callback(
 
 
 # --------------------------------------------------
-# 8. INSPECT A PAYMENT (MOCK ADMIN ENDPOINT)
+# 8. INSPECT A PAYMENT
 # --------------------------------------------------
 
 @app.get("/admin/payments/{payment_ref}")

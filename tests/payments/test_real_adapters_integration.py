@@ -1,3 +1,7 @@
+import hashlib
+import hmac
+import json
+import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -27,6 +31,30 @@ from app.shared.ports.biller_port import (
     BillerPayResult,
     BillerPayStatus,
 )
+
+os.environ.setdefault(
+    "TOPUP_NET_CALLBACK_SECRET",
+    "paylink-test-topupnet-secret",
+)
+
+
+def make_topupnet_signature(payload: dict) -> str:
+    secret = os.environ["TOPUP_NET_CALLBACK_SECRET"]
+
+    body = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    path = "/api/v1/payments/callbacks/TOPUP_NET"
+    message = f"POST\n{path}\n{body}"
+
+    return hmac.new(
+        secret.encode("utf-8"),
+        message.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 
 # Ensure real ORM tables are registered on Base.metadata (not stub tables from unit tests)
 for _real_model in (User, Wallet, LedgerEntry, Biller, BillerService):
@@ -208,12 +236,16 @@ def test_real_adapters_end_to_end_topupnet_callback_and_limits() -> None:
         ref = pay_data["reference"]
 
         # 3. TopUpNet sends native "SUCCESS" callback -> transitions to Completed
+        callback_data = {
+            "payment_ref": ref,
+            "status": "SUCCESS",
+            "biller_ref": "TUN-CB-01",
+        }
         resp_cb = client.post(
             "/api/v1/payments/callbacks/TOPUP_NET",
-            json={
-                "payment_ref": ref,
-                "status": "SUCCESS",
-                "biller_ref": "TUN-CB-01",
+            json=callback_data,
+            headers={
+                "X-TopUpNet-Signature": make_topupnet_signature(callback_data)
             },
         )
         assert resp_cb.status_code == 200
@@ -328,6 +360,9 @@ def test_real_agent_commission_credit(monkeypatch) -> None:
         response = client.post(
             "/api/v1/payments/callbacks/TOPUP_NET",
             json=callback_data,
+            headers={
+                "X-TopUpNet-Signature": make_topupnet_signature(callback_data)
+            },
         )
 
         assert response.status_code == 200
@@ -337,6 +372,9 @@ def test_real_agent_commission_credit(monkeypatch) -> None:
         response = client.post(
             "/api/v1/payments/callbacks/TOPUP_NET",
             json=callback_data,
+            headers={
+                "X-TopUpNet-Signature": make_topupnet_signature(callback_data)
+            },
         )
 
         assert response.status_code == 200
