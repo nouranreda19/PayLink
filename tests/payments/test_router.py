@@ -13,6 +13,7 @@ from app.modules.payments.service import PaymentService
 from app.shared.clock import FakeClock
 from app.shared.database import Base
 from app.shared.ports.biller_port import BillerPayStatus
+from app.shared.security.dependencies import get_current_user
 from tests.payments.fakes import (
     FakeAuditService,
     FakeBillerPort,
@@ -23,6 +24,7 @@ from tests.payments.fakes import (
 )
 
 CUST_ID = "11111111-1111-1111-1111-111111111111"
+OTHER_CUST_ID = "55555555-5555-5555-5555-555555555555"
 WALLET_ID = "22222222-2222-2222-2222-222222222222"
 BILLER_ID = "33333333-3333-3333-3333-333333333333"
 SERVICE_ID = "44444444-4444-4444-4444-444444444444"
@@ -138,6 +140,23 @@ def test_http_inquire_pay_idempotency_and_lookup(api_client):
     )
     assert conflict_res.status_code == 409
 
+    # 1. من غير JWT -> 401 Unauthorized
+    unauth_res = client.get(f"/api/v1/payments/{ref}")
+    assert unauth_res.status_code == 401
+
+    # 2. عميل تاني غير صاحب العملية -> 403 Forbidden
+    client.app.dependency_overrides[get_current_user] = lambda: {
+        "id": OTHER_CUST_ID,
+        "role": "customer",
+    }
+    forbidden_res = client.get(f"/api/v1/payments/{ref}")
+    assert forbidden_res.status_code == 403
+
+    # 3. صاحب العملية نفسه -> 200 OK
+    client.app.dependency_overrides[get_current_user] = lambda: {
+        "id": CUST_ID,
+        "role": "customer",
+    }
     detail_res = client.get(f"/api/v1/payments/{ref}")
     assert detail_res.status_code == 200
     detail = detail_res.json()
@@ -148,6 +167,14 @@ def test_http_inquire_pay_idempotency_and_lookup(api_client):
         "SentToBiller",
         "Completed",
     ]
+
+    # 4. موظف Support -> 200 OK
+    client.app.dependency_overrides[get_current_user] = lambda: {
+        "id": "99999999-9999-9999-9999-999999999999",
+        "role": "support",
+    }
+    support_res = client.get(f"/api/v1/payments/{ref}")
+    assert support_res.status_code == 200
 
 
 def test_http_callback_and_due_tasks_sweep(api_client):
