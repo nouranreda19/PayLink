@@ -2,13 +2,14 @@
 
 PayLink is a Bill Payment System that allows users to manage and pay their bills through a centralized platform.
 
-## Project Setup
+## Technology Stack
 
-The project uses:
 - Python
 - FastAPI
 - Microsoft SQL Server
 - Docker and Docker Compose
+- RabbitMQ
+- Locust
 
 ## Prerequisites
 
@@ -16,7 +17,6 @@ Before running the project, make sure you have:
 
 - Git installed
 - Docker Desktop installed and running
-
 
 ## Installation and Setup
 
@@ -29,7 +29,9 @@ cd PayLink
 
 ### 2. Configure environment variables
 
-Create a `.env` file in the project root directory and add:
+Create a `.env` file in the project root directory and configure the required environment variables.
+
+At minimum, configure:
 
 ```env
 DB_PASSWORD=YourStrongPassword123!
@@ -41,71 +43,115 @@ Do not commit the `.env` file to GitHub.
 
 ### 3. Build and start the containers
 
-Run the following command:
-
 ```bash
 docker compose up --build
 ```
 
-This command builds the application image and starts the application and SQL Server containers.
+Docker Compose starts the PayLink application and its supporting services, including the database, mock billers, RabbitMQ, and background workers.
 
 ### 4. Access the application
 
-Open your browser and visit:
+Application:
 
 http://localhost:8000
-## Docker Image Versioning and Rollback
 
-PayLink Docker images are tagged with the Git commit SHA in CI.
-This allows a specific application version to be identified and restored.
+Health endpoint:
 
-### Build a versioned image locally
+http://localhost:8000/health
+
+## Docker Deployment and Rollback
+
+PayLink uses versioned Docker images published through its CI workflow.
+
+Images are tagged using Git commit identifiers so that specific application versions can be identified.
+
+### Deploy a version
+
+On Windows PowerShell:
 
 ```powershell
-$commit = git rev-parse HEAD
-docker build -t paylink-app:$commit .
+.\deploy.ps1 -ImageTag "<image-tag>"
 ```
+
+The deployment script:
+
+- Pulls the specified image from GitHub Container Registry.
+- Saves the currently deployed image with a rollback tag.
+- Updates the application and three background services.
+- Checks application health and database connectivity.
+- Attempts automatic rollback if deployment verification fails.
 
 ### Roll back on Windows
 
+Use the rollback tag printed by the deployment script:
+
 ```powershell
-.\rollback.ps1 -PreviousTag "backup-before-working-4b68406"
+.\rollback.ps1 -PreviousTag "<rollback-tag>"
 ```
 
 ### Roll back on Linux
 
 ```bash
 chmod +x rollback.sh
-./rollback.sh <previous-image-tag>
+./rollback.sh <rollback-tag>
 ```
 
-### Verify the rollback
+Both rollback scripts restore the four PayLink application services:
+
+- App
+- Notifications worker
+- Reconciliation consumer
+- Reconciliation scheduler
+
+The database, RabbitMQ, and mock biller containers are not recreated by these rollback commands.
+
+### Verify deployment or rollback
+
+Check running containers:
 
 ```bash
-docker compose ps app
+docker compose ps
 ```
 
-Check the application health endpoint:
+Check application health:
 
 ```bash
 curl http://localhost:8000/health
 ```
 
-The rollback script changes only the PayLink application container.
-It does not recreate the database or RabbitMQ containers.
+The expected health response indicates that the application is running and the database is connected.
 
+## DevOps – NFR-2 Load Testing
 
-## DevOps – Load Testing
+Load testing was performed using Locust 2.48.0 against the ElectroCo, AquaCo, and TopUpNet mock biller endpoints.
 
-Load testing was performed using Locust 2.48.0 against the ElectroCo and AquaCo mock biller endpoints.
+### Test Configuration
 
 - Duration: 60 seconds
 - Concurrent users: 40
-- Total requests: 5,479
-- Average throughput: 96.30 requests/second
-- Failed requests: 0 (0%)
-- Average response time: 327 ms
+- Mock billers: 3
 
-The test reached over 100 requests/second during several intervals, but the overall average remained below the 100 requests/second target.
+### Results
 
-**Detailed report and evidence:** [Load Test Results](docs/devops/load-test-results/load-test-report.md)
+| Metric | Result |
+|---|---:|
+| Total requests | 9,999 |
+| Throughput | 193.93 requests/second |
+| Average response time | 67 ms |
+| Median response time | 58 ms |
+| 95th percentile | 120 ms |
+| 99th percentile | 320 ms |
+| Failed requests | 0 |
+| Failure rate | 0% |
+
+### Conclusion
+
+The direct mock-biller load test exceeded the NFR-2 target of 100 requests per second over 60 seconds, with zero failed requests.
+
+**Scope limitation:** This benchmark measures direct mock-biller endpoint throughput. It does not represent end-to-end PayLink payment throughput. TopUpNet results measure accepted requests, not completed asynchronous callbacks.
+
+### Test Evidence
+
+- `reports/nfr2-40users.txt`
+- `reports/nfr2-summary.md`
+- `locustfile.py`
