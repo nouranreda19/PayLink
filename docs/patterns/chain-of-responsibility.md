@@ -1,16 +1,34 @@
+
 # Pattern Note — Chain of Responsibility
 
-**Contributor:** Sama Hany | **Module:** Fraud Checks | **Requirements:** FR-18, FR-19, FR-21, FR-24
+**Contributor:** Sama Hany
+**Module:** Fraud Checks
+**Requirements:** FR-18, FR-19, FR-21, FR-24
 
-## 1. Problem and reason for the pattern
+## 1. Problem
 
-A payment must pass a sequence of fraud checks before the wallet holds funds: blocked-account status, single-payment limits, daily limit and velocity limit. Each rule can reject a request with a specific reason. The first rejection should stop the remaining checks.
+Before processing a payment, PayLink must perform several
+fraud checks:
 
-Chain of Responsibility separates the rules into handlers with a common contract. It makes rule ordering explicit, allows independent tests and keeps the Payment Service dependent on `FraudPort` rather than individual fraud rules.
+- Check whether the customer account is blocked.
+- Validate minimum and maximum payment amounts.
+- Validate the customer's daily payment limit.
+- Check payment velocity.
 
-## 2. Actual code before the chain
+If any check fails, the payment must be rejected immediately
+without holding wallet funds.
 
-Before [244e275](https://github.com/nouranreda19/PayLink/commit/244e275d7fbfa08898bc8e64c7f1f880e3eb4661), `ConfigFraudAdapter.check()` in `app/modules/payments/fraud_adapter.py` contained sequential conditional checks, SQL history calculations and the velocity-blocking side effects within a single method. The following is an actual excerpt of the removed code from that commit's diff:
+Chain of Responsibility separates these checks into independent
+rules executed in a defined order. Each rule can reject the
+payment with a specific reason.
+
+## 2. Code Before Refactoring
+
+Initially, ConfigFraudAdapter.check() contained multiple
+conditional checks, database queries and account-blocking
+logic inside a single method.
+
+Example from the code before commit `244e275`:
 
 ```python
 if total_amount < config.min_single_payment:
@@ -26,36 +44,76 @@ if total_amount > config.max_single_payment:
     )
 ```
 
-The original method also checked blocked status, computed daily spending and recent payment counts, returned failure reasons and committed a velocity block directly. Adding or changing rules required editing this central method.
+Adding or modifying a fraud rule required changing this
+central method, making it harder to maintain and test.
 
-## 3. AI refactoring prompt and answer
+## 3. AI Prompt and Answer
 
-**Reconstructed prompt intent (original chat wording was not recovered):**
+**Reconstructed prompt intent:**
 
-> Act as a Python backend developer reviewing PayLink's fraud checks. Separate the existing conditional checks into a Chain of Responsibility ordered by blocked account, single amount, daily limit and velocity. Preserve configurable limits, exact Decimal arithmetic and failure reasons. Use Cairo day boundaries and a controllable Clock, count eligible payment states only, and stop at the first failed rule. Keep the FraudPort contract, avoid internal commits, and test rules, ordering and short-circuit behavior. Separate payment history behind a port if needed.
+> Review PayLink's fraud checks and separate them using
+> the Chain of Responsibility Pattern. Preserve configurable
+> limits, Cairo day boundaries, existing payment states and
+> rejection reasons. Execute the rules in order and stop
+> immediately when a rule fails. Keep the FraudPort contract
+> and avoid unnecessary dependencies.
 
-**Recorded result:** Commit `244e275` introduced `FraudRule`, `FraudContext`, four concrete rules, `FraudChain` and corresponding tests. The explicitly ChatGPT-assisted commit [807f84d](https://github.com/nouranreda19/PayLink/commit/807f84d049522ca6990056da5d75411039c4a808) later extracted `PaymentHistoryPort` and `SqlAlchemyPaymentHistoryAdapter` so the chain's input data is supplied through a replaceable contract. The first commit is not explicitly AI-tagged, so its exact AI authorship is not inferred.
+**Recorded implementation:**
 
-## 4. Critique and final decision
+Commit `244e275` introduced independent fraud rules,
+FraudContext and FraudChain together with their tests.
 
-- The original central method mixed validation rules, persistence queries, account mutation and transaction control. Separate rules improve readability, ordering and testability.
-- The initial extracted chain still prepared history using direct SQLAlchemy queries in `ConfigFraudAdapter`. The later AI-assisted refactor moved those calculations to a payment-history adapter without changing the public `FraudPort` interface.
-- The chain uses a shared context and stops on the first failure. Rules receive configuration rather than hardcoding limits. The velocity rule updates the user's block fields, and the adapter flushes changes instead of committing independently of payment orchestration.
-- Daily limits use Cairo local midnight converted to UTC. History includes FundsHeld, SentToBiller, Unknown and Completed payments, excluding Initiated, Rejected, Failed and Refunded. The fifth eligible payment in the configured window is permitted; the sixth triggers blocking under the default limit.
-- The history adapter tests verify the amount/count filters and dependency injection. During integration, imported pytest fixture lint errors (F401/F811 and I001) were corrected without removing the fixture or changing the business behavior; final Ruff passed.
-- A remaining trade-off is that the adapter gathers both history values before the chain executes, even if the first rule rejects the request. The chain short-circuits evaluation, not all database reads. Adding a new rule may require registering it in the chain and extending the context if it needs new data.
+The later ChatGPT-assisted commit `807f84d` introduced
+PaymentHistoryPort and SqlAlchemyPaymentHistoryAdapter
+to separate payment-history queries from fraud evaluation.
 
-## 5. Final code and participants
+The first commit is not explicitly AI-tagged, so its exact
+AI authorship is not inferred.
 
-Current source: `app/modules/fraud/rules.py` and `app/modules/fraud/chain.py` (actual excerpts):
+## 4. Critique and Final Decision
+
+Separating the fraud checks improves maintainability,
+testability and clarity.
+
+The final implementation:
+
+- Uses a common FraudRule contract.
+- Executes rules in a defined order.
+- Stops at the first failed rule.
+- Reads payment limits from system configuration.
+- Uses Cairo calendar days for daily limits.
+- Counts eligible payments only.
+- Uses a configurable velocity window and block duration.
+- Separates payment-history access through PaymentHistoryPort.
+- Flushes account changes without independently committing
+  the payment transaction.
+
+Payment history includes FundsHeld, SentToBiller, Unknown
+and Completed payments. Initiated, Rejected, Failed and
+Refunded payments are excluded.
+
+Under the default configuration, the fifth eligible payment
+within 60 seconds is allowed, while the sixth is rejected
+and the account is blocked for 10 minutes.
+
+A remaining trade-off is that payment-history data is loaded
+before the chain executes, even when an early rule fails.
+Adding a new rule may require registering it in the chain.
+
+## 5. Final Implementation
+
+The common handler contract:
 
 ```python
 class FraudRule(Protocol):
 
     def check(self, context: FraudContext) -> FraudCheckResult:
         ...
+```
 
+The chain implementation:
 
+```python
 class FraudChain:
 
     def __init__(self, rules: list[FraudRule]) -> None:
@@ -72,7 +130,7 @@ class FraudChain:
         return FraudCheckResult(passed=True)
 ```
 
-The actual chain is assembled in `ConfigFraudAdapter.__init__()`:
+The chain is configured inside ConfigFraudAdapter:
 
 ```python
 self.chain = FraudChain([
@@ -83,23 +141,74 @@ self.chain = FraudChain([
 ])
 ```
 
-The adapter loads the customer/configuration, obtains the total and count from `PaymentHistoryPort`, assembles the context, invokes `chain.check(context)` and flushes the account changes. Payment Processing checks the result before attempting a wallet hold.
+ConfigFraudAdapter prepares FraudContext using customer
+information, system configuration, the current time and
+payment history.
 
-| Participant | Repository location |
+The chain evaluates the rules before Payment Processing
+attempts to hold wallet funds.
+
+## 6. Pattern Participants
+
+| Participant | Implementation |
 |---|---|
-| Handler contract and concrete checks | `app/modules/fraud/rules.py` |
-| Chain orchestrator | `app/modules/fraud/chain.py` |
-| Shared rule context | `app/modules/fraud/context.py` |
-| Integration adapter | `app/modules/payments/fraud_adapter.py` |
-| History contract and SQL adapter | `app/shared/ports/payment_history_port.py`; `app/modules/payments/payment_history_adapter.py` |
-| Payment-facing contract | `app/shared/ports/fraud_port.py` |
-| Tests | `tests/test_fraud/` |
+| Handler contract | FraudRule |
+| Concrete Handler | BlockedAccountRule |
+| Concrete Handler | SingleAmountRule |
+| Concrete Handler | DailyLimitRule |
+| Concrete Handler | VelocityRule |
+| Chain orchestrator | FraudChain |
+| Shared context | FraudContext |
+| Integration adapter | ConfigFraudAdapter |
+| Payment-facing contract | FraudPort |
+| History contract | PaymentHistoryPort |
 
-## 6. Verification
+Source files:
 
-- `test_chain_stops_when_rule_fails` checks that subsequent rules are not invoked.
-- `test_chain_executes_rules_in_order` verifies rule ordering; `test_chain_passes_when_all_rules_pass` checks acceptance.
-- The rule/adapter tests cover blocking, amount and daily boundaries, Cairo day boundaries, eligible states, velocity windows and expiration of temporary blocks.
-- The three payment-history adapter tests cover amount, count and the injected port.
-- Commit `244e275` added the chain and tests together; this is not represented as a separate Red–Green–Refactor TDD sequence. The independently verified three-commit TDD example is documented in `strategy.md`.
-- Final local Fraud module statement coverage on 2026-12-16: **100% (76/76)**. The 586-test regression suite passed. This percentage is for `app/modules/fraud`, not the entire payment adapter package.
+- `app/modules/fraud/chain.py`
+- `app/modules/fraud/rules.py`
+- `app/modules/fraud/context.py`
+- `app/modules/payments/fraud_adapter.py`
+- `app/modules/payments/payment_history_adapter.py`
+- `app/shared/ports/payment_history_port.py`
+- `app/shared/ports/fraud_port.py`
+
+## 7. Testing and Refactoring Evidence
+
+| Commit | Description |
+|---|---|
+| 244e275 | Implement fraud chain and rule tests |
+| 807f84d | Extract PaymentHistoryPort and its SQL adapter |
+
+The chain and its initial tests were introduced together.
+This history is not presented as a separate
+Red-Green-Refactor TDD sequence.
+
+Automated tests verify:
+
+- Rule execution order.
+- Stopping at the first failed rule.
+- Minimum and maximum payment amounts.
+- Basic and verified daily limits.
+- Cairo calendar day boundaries.
+- Eligible payment states.
+- Velocity limits and temporary account blocking.
+- Automatic expiration of temporary blocks.
+- Payment-history aggregation and dependency injection.
+
+Test directory: `tests/test_fraud/`
+
+## 8. Final Verification
+
+Final local verification on 17 December 2026:
+
+- Project tests: 617 passed.
+- Fraud module statement coverage: 100% (76/76 statements).
+- Ruff: All checks passed.
+
+The coverage percentage applies to app/modules/fraud,
+not the entire Payment Processing module.
+
+Chain of Responsibility makes fraud checks independently
+testable and easier to extend without modifying payment
+orchestration.
