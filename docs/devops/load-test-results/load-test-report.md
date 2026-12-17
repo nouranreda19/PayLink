@@ -1,77 +1,59 @@
+# PayLink NFR-2 Load Test Report
 
+## 1. Test Overview
 
-\# PayLink Load Test Report
+- **Tool:** Locust 2.48.0
+- **Test date:** December 17, 2026
+- **Duration:** 60 seconds
+- **Concurrent users:** 40
+- **Target:** 100 requests per second
+- **Tested endpoints:** ElectroCo, AquaCo, and TopUpNet mock billers
+- **Test type:** Direct mock-biller endpoint load test
 
-
-
-\## Test Overview
-
-\- Tool: Locust 2.48.0
-
-\- Duration: 60 seconds
-
-\- Virtual users: 40
-
-\- Target: 100 requests per second
-
-\- Tested services: ElectroCo and AquaCo mock billers
-
-\- Test date: December 16, 2026
-
-
-
-\## Results
-
-
+## 2. Overall Results
 
 | Metric | Result |
-
 |---|---:|
+| Total requests | 9,999 |
+| Average throughput | 193.93 requests/second |
+| Average response time | 67 ms |
+| Median response time | 58 ms |
+| 95th percentile | 120 ms |
+| 99th percentile | 320 ms |
+| Failed requests | 0 |
+| Failure rate | 0% |
 
-| Total requests | 5,479 |
+## 3. Per-Biller Results
 
-| Average throughput | 96.30 requests/second |
+| Mock Biller | Requests | Throughput | Failures |
+|---|---:|---:|---:|
+| AquaCo | 3,392 | 65.79 req/s | 0 |
+| ElectroCo | 3,285 | 63.71 req/s | 0 |
+| TopUpNet | 3,322 | 64.43 req/s | 0 |
+| **Total** | **9,999** | **193.93 req/s** | **0** |
 
-| Peak observed interval | 108.60 requests/second |
+## 4. Conclusion
 
-| Failed requests | 0 (0%) |
+The direct mock-biller load test exceeded the NFR-2 target of 100 requests per second over a 60-second test duration.
 
-| Average response time | 327 ms |
+The test processed 9,999 requests with an average throughput of 193.93 requests per second and zero reported failures.
 
-| 95th percentile | 500 ms |
+The average response time was 67 ms, while the 95th percentile response time was 120 ms.
 
+## 5. Scope and Limitations
 
+This test sent requests directly to the ElectroCo, AquaCo, and TopUpNet mock-biller endpoints.
 
-\## Conclusion
+It did not measure end-to-end PayLink payment workflow throughput, including wallet processing, database transactions, message publishing, and asynchronous callback completion.
 
+TopUpNet results represent accepted requests, not completed asynchronous callbacks.
 
+Therefore, the results demonstrate the throughput of the tested mock-biller endpoints and should not be interpreted as the overall PayLink system throughput.
 
-Both mock biller endpoints completed the test with zero reported failures, meeting the error-rate requirement.
+## 6. Evidence
 
+The following files provide the test configuration and recorded results:
 
-
-The test reached more than 100 requests per second during several intervals, but the overall average was 96.30 requests per second, below the target of 100 requests per second.
-
-
-
-CPU utilization exceeded 90% during the test, which may have limited the load generator's throughput.
-
-
-
-A further test using a dedicated or distributed load generator is recommended.
-
-
-
-\## Scope and Limitations
-
-
-
-This test sent requests directly to the ElectroCo and AquaCo mock biller endpoints. It did not test the complete PayLink payment workflow.
-
-
-
-\## Evidence
-
-
-
-The accompanying HTML and CSV files contain the Locust test results and statistics.
+- `locustfile.py`
+- `reports/nfr2-40users.txt`
+- `reports/nfr2-summary.md`
