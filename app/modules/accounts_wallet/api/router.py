@@ -12,6 +12,8 @@ from app.modules.accounts_wallet.api.schemas import (
     TokenResponse,
     TopUpRequest,
     TopUpResponse,
+    VerificationUpgradeRequest,
+    VerificationUpgradeResponse,
     WalletBalanceResponse,
     WalletTransactionHistoryResponse,
     WalletTransactionItem,
@@ -24,6 +26,12 @@ from app.modules.accounts_wallet.service.registration_service import (
     RegistrationService,
 )
 from app.modules.accounts_wallet.service.top_up_service import TopUpService
+from app.modules.accounts_wallet.service.verification_service import (
+    InvalidVerificationLevelError,
+    UserAlreadyVerifiedError,
+    UserNotFoundError,
+    VerificationService,
+)
 from app.modules.audit.repo.audit_adapter import AuditAdapter
 from app.shared.clock import SystemClock
 from app.shared.database import get_db
@@ -36,6 +44,8 @@ from app.shared.security.password import verify_password
 
 router = APIRouter(prefix="/api/v1/wallet", tags=["wallet"])
 auth_router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
+admin_router = APIRouter(prefix="/api/v1/admin/users", tags=["admin"])
+
 
 
 def get_wallet_adapter(
@@ -57,6 +67,17 @@ def get_top_up_service(
         top_up_port=SimulatedTopUpAdapter(),
         wallet_port=wallet,
         audit_service=audit,
+    )
+
+def get_verification_service(
+    db: Annotated[Session, Depends(get_db)],
+) -> VerificationService:
+    return VerificationService(
+        db=db,
+        audit_service=AuditAdapter(
+            db=db,
+            clock=SystemClock(),
+        ),
     )
 
 
@@ -273,4 +294,49 @@ def top_up_wallet(
     return TopUpResponse(
         status=result.status.value,
         reason=result.reason,
+    )
+
+@admin_router.post(
+    "/{user_id}/verification/upgrade",
+    response_model=VerificationUpgradeResponse,
+)
+def upgrade_user_to_verified(
+    user_id: UUID,
+    request: VerificationUpgradeRequest,
+    db: Annotated[Session, Depends(get_db)],
+    admin: Annotated[
+        User,
+        Depends(require_roles("ADMIN")),
+    ],
+) -> VerificationUpgradeResponse:
+    service = get_verification_service(db)
+
+    try:
+        user = service.upgrade_to_verified(
+            user_id=user_id,
+            actor=AuditActor(
+                actor_id=str(admin.id),
+                actor_role=admin.role,
+            ),
+            reason=request.reason,
+        )
+
+    except UserNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=str(exc),
+        ) from exc
+
+    except (
+        UserAlreadyVerifiedError,
+        InvalidVerificationLevelError,
+    ) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
+
+    return VerificationUpgradeResponse(
+        user_id=UUID(user.id),
+        verification_level=user.verification_level,
     )
