@@ -173,6 +173,19 @@ def get_payment_detail(
     current_user: Annotated[dict, Depends(get_current_user)],
 ) -> SupportPaymentDetailResponse:
     try:
-        return service.get_payment_detail(reference)
+        detail = service.get_payment_detail(reference)
     except PaymentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    role = str(current_user.get("role", "")).lower()
+    user_id = str(current_user.get("id") or current_user.get("sub", ""))
+
+    # التحقق من الملكية أو الصلاحية (Admin / Support)
+    owner_id = str(getattr(detail, "customer_id", "") or "")
+    if role not in ("admin", "support") and owner_id and owner_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to access this payment.",
+        )
+
+    return detail
