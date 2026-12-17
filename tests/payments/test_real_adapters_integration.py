@@ -32,8 +32,6 @@ from app.shared.ports.biller_port import (
     BillerPayStatus,
 )
 
-
-
 os.environ.setdefault(
     "TOPUP_NET_CALLBACK_SECRET",
     "paylink-test-topupnet-secret",
