@@ -1,5 +1,6 @@
 
 from uuid import uuid4
+
 from locust import HttpUser, constant_throughput, task
 
 
