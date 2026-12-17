@@ -28,6 +28,7 @@ from app.shared.ports.biller_port import (
 )
 from app.shared.ports.catalog_port import CatalogValidationError
 from app.shared.ports.wallet_port import InsufficientFundsError, WalletNotFoundError
+from app.shared.security.dependencies import get_current_user
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
 
@@ -137,6 +138,7 @@ def run_due_payment_tasks(
 @router.get("/search", response_model=PaymentSearchResponse)
 def search_payments(
     service: Annotated[PaymentService, Depends(get_payment_service)],
+    current_user: Annotated[dict, Depends(get_current_user)],
     reference: Annotated[str | None, Query()] = None,
     customer_id: Annotated[str | None, Query()] = None,
     agent_id: Annotated[str | None, Query()] = None,
@@ -156,6 +158,7 @@ def search_payments(
 def get_payment_detail(
     reference: str,
     service: Annotated[PaymentService, Depends(get_payment_service)],
+    current_user: Annotated[dict, Depends(get_current_user)],
 ) -> SupportPaymentDetailResponse:
     try:
         return service.get_payment_detail(reference)
