@@ -145,6 +145,18 @@ def search_payments(
     state: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> PaymentSearchResponse:
+    role = str(current_user.get("role", "")).lower()
+    user_id = str(current_user.get("id") or current_user.get("sub", ""))
+
+    # لو عميل عادي (مش admin ولا support): يشوف مدفوعاته هو فقط
+    if role not in ("admin", "support"):
+        if customer_id and customer_id != user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to view other customers' payments.",
+            )
+        customer_id = user_id
+
     return service.search_payments(
         reference=reference,
         customer_id=customer_id,
