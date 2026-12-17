@@ -3,7 +3,6 @@ from decimal import Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.modules.accounts_wallet.models import User
@@ -15,11 +14,13 @@ from app.modules.fraud.rules import (
     SingleAmountRule,
     VelocityRule,
 )
-from app.modules.payments.models import Payment
-from app.modules.payments.state_machine import PaymentStatus
+from app.modules.payments.payment_history_adapter import (
+    SqlAlchemyPaymentHistoryAdapter,
+)
 from app.shared.clock import Clock
 from app.shared.config_service import ConfigService
 from app.shared.ports.fraud_port import FraudCheckResult, FraudPort
+from app.shared.ports.payment_history_port import PaymentHistoryPort
 
 
 class ConfigFraudAdapter(FraudPort):
@@ -29,10 +30,17 @@ class ConfigFraudAdapter(FraudPort):
         db: Session,
         clock: Clock,
         config_service: ConfigService,
+        payment_history: PaymentHistoryPort | None = None,
     ) -> None:
         self.db = db
         self.clock = clock
         self.config_service = config_service
+
+        self.payment_history = (
+            payment_history
+            if payment_history is not None
+            else SqlAlchemyPaymentHistoryAdapter(db)
+        )
 
         self.chain = FraudChain([
             BlockedAccountRule(),
@@ -72,44 +80,20 @@ class ConfigFraudAdapter(FraudPort):
             microsecond=0,
         ).astimezone(UTC)
 
-        eligible_states = [
-            PaymentStatus.FUNDS_HELD.value,
-            PaymentStatus.SENT_TO_BILLER.value,
-            PaymentStatus.UNKNOWN.value,
-            PaymentStatus.COMPLETED.value,
-        ]
-
-        spent_today = (
-            self.db.query(
-                func.coalesce(
-                    func.sum(Payment.total_amount),
-                    Decimal("0.00"),
-                )
-            )
-            .filter(
-                Payment.customer_id == str(customer_id),
-                Payment.created_at >= day_start,
-                Payment.created_at <= now,
-                Payment.state.in_(eligible_states),
-            )
-            .scalar()
-            or Decimal("0.00")
+        spent_today = self.payment_history.get_total_amount(
+            customer_id,
+            day_start,
+            now,
         )
 
         window_start = now - timedelta(
             seconds=config.velocity_window_seconds
         )
 
-        recent_count = (
-            self.db.query(func.count(Payment.id))
-            .filter(
-                Payment.customer_id == str(customer_id),
-                Payment.created_at >= window_start,
-                Payment.created_at <= now,
-                Payment.state.in_(eligible_states),
-            )
-            .scalar()
-            or 0
+        recent_count = self.payment_history.get_payment_count(
+            customer_id,
+            window_start,
+            now,
         )
 
         context = FraudContext(
@@ -118,7 +102,7 @@ class ConfigFraudAdapter(FraudPort):
             user=user,
             now=now,
             config=config,
-            spent_today=Decimal(str(spent_today)),
+            spent_today=spent_today,
             recent_count=recent_count,
         )
 

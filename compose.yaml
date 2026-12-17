@@ -1,6 +1,9 @@
 
+name: paylink
+
 services:
   app:
+    image: ${PAYLINK_IMAGE:-paylink-app:latest}
     build: .
     container_name: paylink-app
     env_file:
@@ -21,20 +24,33 @@ services:
       RABBITMQ_PORT: "5672"
       RABBITMQ_VHOST: "${RABBITMQ_VHOST:-/}"
       ELECTROCO_BASE_URL: "http://electroco:8001"
+      AQUACO_BASE_URL: "http://aquaco:8002"
+      TOPUPNET_BASE_URL: "http://topupnet:8003"
     ports:
       - "8000:8000"
     volumes:
       - ${SETTLEMENT_STORAGE_DIR:-./data/settlements}:/code/data/settlements
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     depends_on:
       db:
-        condition: service_started
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       electroco:
         condition: service_healthy
+      aquaco:
+        condition: service_healthy
+      topupnet:
+        condition: service_healthy
     restart: unless-stopped
 
   reconciliation-consumer:
+    image: ${PAYLINK_IMAGE:-paylink-app:latest}
     build: .
     container_name: paylink-reconciliation-consumer
     command:
@@ -67,7 +83,45 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  reconciliation-scheduler:
+    image: ${PAYLINK_IMAGE:-paylink-app:latest}
+    build: .
+    container_name: paylink-reconciliation-scheduler
+    command:
+      - python
+      - -m
+      - app.modules.reconciliation.scheduled_job
+    env_file:
+      - .env
+    environment:
+      DB_HOST: "db"
+      DB_PORT: "1433"
+      DB_USER: "${DB_USER:-sa}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-PayLink}"
+      DB_DRIVER: "ODBC Driver 18 for SQL Server"
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY}"
+      RABBITMQ_URL: "${RABBITMQ_DOCKER_URL:-}"
+      RABBITMQ_USER: "${RABBITMQ_USER}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD}"
+      RABBITMQ_HOST: "rabbitmq"
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_VHOST: "${RABBITMQ_VHOST:-/}"
+      RECONCILIATION_HOUR: "${RECONCILIATION_HOUR:-0}"
+      RECONCILIATION_MINUTE: "${RECONCILIATION_MINUTE:-0}"
+      AGENT_COMMISSION_RATE: "${AGENT_COMMISSION_RATE:-0.40}"
+      ELECTROCO_BASE_URL: "http://electroco:8001"
+    volumes:
+      - ${SETTLEMENT_STORAGE_DIR:-./data/settlements}:/code/data/settlements
+    depends_on:
+      db:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
   notifications-worker:
+    image: ${PAYLINK_IMAGE:-paylink-app:latest}
     build: .
     container_name: paylink-notifications-worker
     command: python -m app.modules.notifications.service.rabbitmq_consumer
@@ -89,21 +143,53 @@ services:
       RABBITMQ_VHOST: "${RABBITMQ_VHOST:-/}"
       SMS_MOCK_SHOULD_FAIL: "${SMS_MOCK_SHOULD_FAIL:-false}"
       PUSH_MOCK_SHOULD_FAIL: "${PUSH_MOCK_SHOULD_FAIL:-false}"
+      EMAIL_MOCK_SHOULD_FAIL: "${EMAIL_MOCK_SHOULD_FAIL:-false}"
     depends_on:
       db:
-        condition: service_started
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
 
   electroco:
     build: .
+    image: paylink-electroco
     container_name: paylink-electroco
     command: uvicorn mock_billers.electroco.main:app --host 0.0.0.0 --port 8001
     ports:
       - "8001:8001"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8001/openapi.json"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  aquaco:
+    build: .
+    image: paylink-aquaco
+    container_name: paylink-aquaco
+    command: uvicorn mock_billers.aquaco.main:app --host 0.0.0.0 --port 8002
+    ports:
+      - "8002:8002"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8002/openapi.json"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  topupnet:
+    build: .
+    image: paylink-topupnet
+    container_name: paylink-topupnet
+    command: uvicorn mock_billers.topupnet.main:app --host 0.0.0.0 --port 8003
+    ports:
+      - "8003:8003"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8003/openapi.json"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -120,6 +206,23 @@ services:
       - "1433:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
+    healthcheck:
+      test:
+        - CMD
+        - /opt/mssql-tools18/bin/sqlcmd
+        - -S
+        - localhost
+        - -U
+        - sa
+        - -P
+        - "${DB_PASSWORD}"
+        - -C
+        - -Q
+        - "SELECT 1"
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
     restart: unless-stopped
 
   rabbitmq:

@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import create_engine
@@ -13,9 +14,13 @@ from app.modules.notifications.domain.enums import (
     NotificationChannel,
     NotificationStatus,
 )
-from app.modules.notifications.domain.events import PaymentCompleted
+from app.modules.notifications.domain.events import (
+    PaymentCompleted,
+    PaymentFailed,
+)
 from app.modules.notifications.models import Notification
 from app.modules.notifications.service.mock_providers import (
+    MockEmailProvider,
     MockPushProvider,
     MockSmsProvider,
 )
@@ -88,22 +93,36 @@ def notification_setup(db_session):
 
     sms_provider = MockSmsProvider(config)
     push_provider = MockPushProvider(config)
+    email_provider = MockEmailProvider(config)
+
+    # Spy on Email sends without requiring MockEmailProvider to expose attempts.
+    email_provider.send = Mock(wraps=email_provider.send)
 
     service = NotificationService(
         db=db_session,
         clock=clock,
         sms_provider=sms_provider,
         push_provider=push_provider,
+        email_provider=email_provider,
     )
 
-    return service, clock, config, sms_provider, push_provider
+    return (
+        service,
+        clock,
+        config,
+        sms_provider,
+        push_provider,
+        email_provider,
+    )
 
 
-def test_handle_completed_event_creates_sms_and_push(
+def test_handle_completed_event_creates_sms_push_email(
     db_session,
     notification_setup,
 ):
-    service, clock, _, sms_provider, push_provider = notification_setup
+    service, clock, _, sms_provider, push_provider, email_provider = (
+        notification_setup
+    )
 
     event = PaymentCompleted(
         payment_id="payment-1",
@@ -113,11 +132,12 @@ def test_handle_completed_event_creates_sms_and_push(
 
     notifications = service.handle_event(event)
 
-    assert len(notifications) == 2
-
-    assert notifications[0].channel == NotificationChannel.SMS.value
-    assert notifications[1].channel == NotificationChannel.PUSH.value
-
+    assert len(notifications) == 3
+    assert [item.channel for item in notifications] == [
+        NotificationChannel.SMS.value,
+        NotificationChannel.PUSH.value,
+        NotificationChannel.EMAIL.value,
+    ]
     assert all(
         item.status == NotificationStatus.DELIVERED.value
         for item in notifications
@@ -129,22 +149,23 @@ def test_handle_completed_event_creates_sms_and_push(
     assert len(push_provider.attempts) == 1
     assert push_provider.attempts[0][0] == "user-1"
 
+    assert email_provider.send.call_count == 1
+
     assert all(
-    item.last_attempt_at is not None
-    and item.last_attempt_at.replace(tzinfo=UTC) == clock.now()
-    for item in notifications
-)
+        item.last_attempt_at is not None
+        and item.last_attempt_at.replace(tzinfo=UTC) == clock.now()
+        for item in notifications
+    )
 
     saved_notifications = db_session.query(Notification).all()
-    assert len(saved_notifications) == 2
-
+    assert len(saved_notifications) == 3
 
 
 def test_sms_provider_outage_does_not_change_payment_status(
     db_session,
     notification_setup,
 ):
-    service, clock, config, sms_provider, _ = notification_setup
+    service, clock, config, sms_provider, _, _ = notification_setup
 
     config.sms_should_fail = True
 
@@ -180,16 +201,14 @@ def test_sms_provider_outage_does_not_change_payment_status(
     assert len(sms_provider.attempts) == 4
 
     payment = db_session.get(Payment, "payment-1")
-
     assert payment is not None
     assert payment.state == "Completed"
-
 
 
 def test_successful_retry_stops_further_delivery_attempts(
     notification_setup,
 ):
-    service, clock, config, sms_provider, _ = notification_setup
+    service, clock, config, sms_provider, _, _ = notification_setup
 
     config.sms_should_fail = True
 
@@ -200,7 +219,6 @@ def test_successful_retry_stops_further_delivery_attempts(
     )
 
     notifications = service.handle_event(event)
-
     sms_notification = notifications[0]
 
     assert sms_notification.status == NotificationStatus.FAILED.value
@@ -210,23 +228,20 @@ def test_successful_retry_stops_further_delivery_attempts(
     clock.advance(minutes=1)
 
     assert service.retry_due_notifications() == 1
-
     assert sms_notification.status == NotificationStatus.DELIVERED.value
     assert sms_notification.retry_count == 1
     assert len(sms_provider.attempts) == 2
 
     # No more retries after successful delivery.
     clock.advance(minutes=5)
-
     assert service.retry_due_notifications() == 0
     assert len(sms_provider.attempts) == 2
-
 
 
 def test_push_provider_also_uses_retry_policy(
     notification_setup,
 ):
-    service, clock, config, _, push_provider = notification_setup
+    service, clock, config, _, push_provider, _ = notification_setup
 
     config.push_should_fail = True
 
@@ -260,7 +275,9 @@ def test_handling_same_event_twice_does_not_send_duplicate_notifications(
     db_session,
     notification_setup,
 ):
-    service, _, _, sms_provider, push_provider = notification_setup
+    service, _, _, sms_provider, push_provider, email_provider = (
+        notification_setup
+    )
 
     event = PaymentCompleted(
         payment_id="payment-1",
@@ -271,10 +288,9 @@ def test_handling_same_event_twice_does_not_send_duplicate_notifications(
     first_result = service.handle_event(event)
     second_result = service.handle_event(event)
 
-    # Both calls return the same two notification records.
-    assert len(first_result) == 2
-    assert len(second_result) == 2
-
+    # Both calls return the same three notification records.
+    assert len(first_result) == 3
+    assert len(second_result) == 3
     assert {item.id for item in first_result} == {
         item.id for item in second_result
     }
@@ -282,12 +298,141 @@ def test_handling_same_event_twice_does_not_send_duplicate_notifications(
     # Each provider should receive only one delivery attempt.
     assert len(sms_provider.attempts) == 1
     assert len(push_provider.attempts) == 1
+    assert email_provider.send.call_count == 1
 
     # No duplicate notification records should be created.
     saved_notifications = db_session.query(Notification).all()
-    assert len(saved_notifications) == 2
-
+    assert len(saved_notifications) == 3
     assert all(
         item.event_id == event.event_id
         for item in saved_notifications
     )
+
+def test_handle_failed_event_creates_sms_push_and_email(
+    db_session,
+    notification_setup,
+):
+    service, _, _, sms_provider, push_provider, email_provider = (
+        notification_setup
+    )
+
+    # A PaymentFailed event represents a failure whose held funds were returned.
+    payment = db_session.get(Payment, "payment-1")
+    assert payment is not None
+    payment.state = "Refunded"
+    db_session.commit()
+
+    event = PaymentFailed(
+        payment_id="payment-1",
+        user_id="user-1",
+        payment_reference="PAY-123",
+        reason="Biller declined the payment",
+        funds_returned=True,
+    )
+
+    notifications = service.handle_event(event)
+
+    assert [item.channel for item in notifications] == [
+        NotificationChannel.SMS.value,
+        NotificationChannel.PUSH.value,
+        NotificationChannel.EMAIL.value,
+    ]
+    assert all(
+        item.status == NotificationStatus.DELIVERED.value
+        for item in notifications
+    )
+    assert all(
+        "Biller declined the payment" in item.message_body
+        for item in notifications
+    )
+    assert all(
+        "funds have been returned" in item.message_body
+        for item in notifications
+    )
+
+    assert len(sms_provider.attempts) == 1
+    assert sms_provider.attempts[0][0] == "+201000000000"
+    assert len(push_provider.attempts) == 1
+    assert push_provider.attempts[0][0] == "user-1"
+    assert email_provider.send.call_count == 1
+    assert email_provider.send.call_args.kwargs["recipient"] == "customer@test.com"
+
+    assert len(db_session.query(Notification).all()) == 3
+    assert payment.state == "Refunded"
+
+
+def test_email_provider_recovers_and_stops_retrying_after_success(
+    notification_setup,
+):
+    service, clock, config, _, _, email_provider = notification_setup
+    config.email_should_fail = True
+
+    event = PaymentCompleted(
+        payment_id="payment-1",
+        user_id="user-1",
+        payment_reference="PAY-123",
+    )
+
+    notifications = service.handle_event(event)
+    email_notification = next(
+        item for item in notifications
+        if item.channel == NotificationChannel.EMAIL.value
+    )
+
+    assert email_notification.status == NotificationStatus.FAILED.value
+    assert email_notification.retry_count == 1
+    assert email_provider.send.call_count == 1
+
+    # The Email provider recovers before the first retry.
+    config.email_should_fail = False
+    clock.advance(minutes=1)
+
+    assert service.retry_due_notifications() == 1
+    assert email_notification.status == NotificationStatus.DELIVERED.value
+    assert email_notification.retry_count == 1
+    assert email_provider.send.call_count == 2
+
+    # A delivered Email must not be retried again.
+    clock.advance(minutes=5)
+    assert service.retry_due_notifications() == 0
+    assert email_provider.send.call_count == 2
+
+
+def test_email_provider_becomes_undelivered_after_three_retries(
+    notification_setup,
+):
+    service, clock, config, _, _, email_provider = notification_setup
+    config.email_should_fail = True
+
+    event = PaymentCompleted(
+        payment_id="payment-1",
+        user_id="user-1",
+        payment_reference="PAY-123",
+    )
+
+    notifications = service.handle_event(event)
+    email_notification = next(
+        item for item in notifications
+        if item.channel == NotificationChannel.EMAIL.value
+    )
+
+    assert email_notification.status == NotificationStatus.FAILED.value
+    assert email_notification.retry_count == 1
+
+    # The initial attempt is followed by exactly three retries.
+    for retry_number in range(1, 4):
+        clock.advance(minutes=1)
+        assert service.retry_due_notifications() == 1
+
+        if retry_number < 3:
+            assert email_notification.status == NotificationStatus.FAILED.value
+            assert email_notification.retry_count == retry_number + 1
+        else:
+            assert email_notification.status == NotificationStatus.UNDELIVERED.value
+            assert email_notification.retry_count == 3
+
+    assert email_provider.send.call_count == 4
+
+    clock.advance(minutes=5)
+    assert service.retry_due_notifications() == 0
+    assert email_provider.send.call_count == 4

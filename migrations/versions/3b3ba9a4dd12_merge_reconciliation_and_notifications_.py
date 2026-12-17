@@ -1,15 +1,14 @@
-"""merge reconciliation and notifications migrations
 
-Revision ID: 3b3ba9a4dd12
-Revises: d1d004540185, 5993d9f012ef
-Create Date: 2026-12-16 00:18:25.952010
+"""Merge notifications and reconciliation migration heads."""
 
-"""
 from collections.abc import Sequence
 
-# revision identifiers, used by Alembic.
-revision: str = '3b3ba9a4dd12'
-down_revision: str | Sequence[str] | None = ('d1d004540185', '5993d9f012ef')
+# Revision identifiers, used by Alembic.
+revision: str = "d87f0adb90fc"
+down_revision: str | Sequence[str] | None = (
+    "5993d9f012ef",
+    "d1d004540185",
+)
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

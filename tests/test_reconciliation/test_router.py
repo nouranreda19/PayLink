@@ -1,7 +1,8 @@
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -10,16 +11,22 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.modules.accounts_wallet.models import User
-from app.modules.biller_catalog.models import Biller
-from app.modules.payments.models import Payment
+from app.modules.accounts_wallet.models import LedgerEntry, User, Wallet
+from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
+from app.modules.audit.models import AuditLog
+from app.modules.biller_catalog.models import Biller, BillerService
+from app.modules.payments.models import Payment, PaymentStateHistory
+from app.modules.reconciliation.locking import SettlementLockError
 from app.modules.reconciliation.models import (
     ReconciliationItem,
     SettlementFile,
 )
+from app.modules.reconciliation.repository import ReconciliationRepository
 from app.modules.reconciliation.router import router
 from app.modules.reconciliation.storage import SettlementStorage
+from app.shared.clock import FakeClock
 from app.shared.database import get_db
+from app.shared.ports.audit_service import AuditActor
 from app.shared.security.dependencies import get_current_user
 
 BASE_URL = "/api/v1/reconciliation"
@@ -40,8 +47,14 @@ def engine():
         poolclass=StaticPool,
     )
 
+    User.__table__.create(test_engine)
+    Wallet.__table__.create(test_engine)
     Biller.__table__.create(test_engine)
+    BillerService.__table__.create(test_engine)
     Payment.__table__.create(test_engine)
+    PaymentStateHistory.__table__.create(test_engine)
+    LedgerEntry.__table__.create(test_engine)
+    AuditLog.__table__.create(test_engine)
     SettlementFile.__table__.create(test_engine)
     ReconciliationItem.__table__.create(test_engine)
 
@@ -86,6 +99,10 @@ def publisher(monkeypatch):
 
 @pytest.fixture
 def client(engine, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "app.modules.reconciliation.router.settlement_file_lock",
+        lambda *_args: nullcontext(),
+    )
     app = FastAPI()
     app.include_router(router)
 
@@ -490,33 +507,134 @@ def test_payment_from_another_biller_is_ignored(
     )
 
 
-def test_unknown_payment_flagged_for_resolution(
-    client,
-    biller,
-    engine,
-    uploaded_file,
+@pytest.mark.parametrize(
+    "amount, fail_report, missing",
+    [
+        ("100.00", False, False),
+        ("150.00", False, False),
+        ("100.00", True, False),
+        ("100.00", False, True),
+        ("100.00", True, True),
+    ],
+    ids=["confirmed", "amount-mismatch", "report-recovery", "missing", "refund-recovery"],
+)
+def test_unknown_payment_resolution(
+    client, biller, engine, uploaded_file, amount, fail_report, missing, monkeypatch, tmp_path
 ):
     payment_id = create_payment(
-        engine,
-        biller,
-        state="Unknown",
+        engine, biller, state="Unknown", amount=amount,
+        reference="PAY-MISSING" if missing else "PAY-001",
     )
-
-    response = client.post(
-        f"{BASE_URL}/{uploaded_file}/run"
-    )
-
-    assert response.status_code == 200
-
-    assert (
-        response.json()["items"][0]["resolution_status"]
-        == "RESOLVE_COMPLETED"
-    )
-
+    expected_state = "Refunded" if missing else "Completed"
+    now = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
+    wallet_id = str(uuid4())
+    agent_id = str(uuid4())
+    agent_wallet_id = str(uuid4())
     with Session(engine) as db:
         payment = db.get(Payment, payment_id)
+        for user_id, role in ((payment.customer_id, "customer"), (agent_id, "agent")):
+            db.add(User(
+                id=user_id, full_name="Test User",
+                phone_number=f"01{uuid4().int % 10**9:09d}",
+                email=f"{uuid4().hex}@example.com", password_hash="test",
+                role=role, verification_level="basic", status="active", created_at=now,
+            ))
+        db.add(BillerService(
+            id=payment.service_id, biller_id=biller, code="TEST", name="Test",
+            required_fields_schema={}, is_active=True,
+        ))
+        db.flush()
+        db.add_all([
+            Wallet(id=wallet_id, user_id=payment.customer_id, currency="EGP", created_at=now),
+            Wallet(id=agent_wallet_id, user_id=agent_id, currency="EGP", created_at=now),
+        ])
+        payment.agent_id = agent_id
+        payment.agent_commission = Decimal("1.00")
+        db.flush()
+        adapter = WalletAdapter(db, FakeClock(now))
+        actor = AuditActor(actor_id=payment.customer_id, actor_role="CUSTOMER")
+        adapter.credit(UUID(wallet_id), Decimal("1000.00"), "Test funding",
+                       entry_type="TOP_UP", actor=actor)
+        adapter.hold(UUID(wallet_id), payment.total_amount, payment.reference, actor=actor)
+        db.commit()
 
-        assert payment.state == "Unknown"
+    if fail_report:
+        original_replace_report = ReconciliationRepository.replace_report
+
+        def fail_replace_report(repository, file_id, items):
+            assert file_id == uploaded_file
+            assert repository.db.get(Payment, payment_id).state == expected_state
+            raise RuntimeError("Simulated report persistence failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                ReconciliationRepository, "replace_report", fail_replace_report
+            )
+            with pytest.raises(RuntimeError, match="Simulated report persistence failure"):
+                client.post(f"{BASE_URL}/{uploaded_file}/run")
+
+        assert ReconciliationRepository.replace_report is original_replace_report
+        assert not SettlementStorage(str(tmp_path)).is_processed(uploaded_file)
+        assert client.get(f"{BASE_URL}/{uploaded_file}/report").status_code == 409
+
+        with Session(engine) as db:
+            assert db.get(Payment, payment_id).state == expected_state
+            entries = db.query(LedgerEntry).filter(LedgerEntry.payment_id == payment_id).all()
+            types = [entry.entry_type for entry in entries]
+            assert types.count("CAPTURE") == (0 if missing else 1)
+            assert types.count("COMMISSION_CREDIT") == (0 if missing else 1)
+            assert types.count("RELEASE") == (1 if missing else 0)
+            assert db.query(ReconciliationItem).filter_by(
+                settlement_file_id=uploaded_file
+            ).count() == 0
+
+    for _ in range(2):
+        response = client.post(f"{BASE_URL}/{uploaded_file}/run")
+        assert response.status_code == 200
+        with Session(engine) as db:
+            payment = db.get(Payment, payment_id)
+            entries = db.query(LedgerEntry).filter(LedgerEntry.payment_id == payment_id).all()
+            types = [entry.entry_type for entry in entries]
+            adapter = WalletAdapter(db, FakeClock(now))
+            customer = adapter.get_balances(UUID(wallet_id))
+            agent = adapter.get_balances(UUID(agent_wallet_id))
+            assert types.count("HOLD") == 1
+            if missing:
+                assert payment.state == "Refunded"
+                assert types.count("RELEASE") == 1
+                assert types.count("CAPTURE") == 0
+                assert types.count("COMMISSION_CREDIT") == 0
+                assert customer.available == Decimal("1000.00")
+                assert customer.held == Decimal("0.00")
+                assert agent.available == Decimal("0.00")
+                history = db.query(PaymentStateHistory).filter_by(payment_id=payment_id).all()
+                assert [item.to_state for item in history].count("Failed") == 1
+                assert [item.to_state for item in history].count("Refunded") == 1
+                assert any(
+                    item["payment_id"] == payment_id and item["paylink_state"] == "Refunded"
+                    for item in response.json()["items"]
+                )
+                continue
+            assert types.count("RELEASE") == 0
+            assert customer.available == Decimal("1000.00") - payment.total_amount
+            if amount == "100.00":
+                assert payment.state == "Completed"
+                assert response.json()["items"][0]["resolution_status"] == "MATCHED"
+                assert types.count("CAPTURE") == 1
+                assert types.count("COMMISSION_CREDIT") == 1
+                assert customer.held == Decimal("0.00")
+                assert agent.available == Decimal("1.00")
+            else:
+                assert payment.state == "Unknown"
+                assert types.count("CAPTURE") == 0
+                assert types.count("COMMISSION_CREDIT") == 0
+                assert customer.held == payment.total_amount
+                assert agent.available == Decimal("0.00")
+                assert response.json()["items"][0]["resolution_status"] == "AMOUNT_MISMATCH"
+
+    assert SettlementStorage(str(tmp_path)).is_processed(uploaded_file)
+    assert client.get(f"{BASE_URL}/{uploaded_file}/report").status_code == 200
+
 
 def test_report_before_reconciliation(
     client,
@@ -599,3 +717,11 @@ def test_publish_failure_preserves_upload(client, biller, engine, tmp_path, publ
         assert db.get(SettlementFile, file_id) is not None
     assert client.get(f"{BASE_URL}/{file_id}/report").status_code == 409
     assert client.post(f"{BASE_URL}/{file_id}/run").status_code == 200
+
+
+def test_run_lock_unavailable(client, uploaded_file, monkeypatch, tmp_path):
+    lock = MagicMock(side_effect=SettlementLockError("busy"))
+    monkeypatch.setattr("app.modules.reconciliation.router.settlement_file_lock", lock)
+    response = client.post(f"{BASE_URL}/{uploaded_file}/run")
+    assert response.status_code == 503
+    assert not SettlementStorage(str(tmp_path)).is_processed(uploaded_file)

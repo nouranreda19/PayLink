@@ -7,6 +7,13 @@ import pytest
 from app.modules.reconciliation.consumer import ReconciliationConsumer
 
 
+@pytest.fixture(autouse=True)
+def mock_settlement_lock():
+    with patch("app.modules.reconciliation.consumer.settlement_file_lock") as lock:
+        yield lock
+
+
+
 @pytest.fixture
 def publisher():
     return MagicMock()
@@ -50,6 +57,7 @@ def test_process_new_settlement(
     publisher,
     message,
     report,
+    mock_settlement_lock,
 ):
     with (
         patch(
@@ -71,6 +79,8 @@ def test_process_new_settlement(
         workflow.return_value.process_existing_file.return_value = report
 
         consumer.process_event(message)
+        mock_settlement_lock.return_value.__enter__.assert_called_once()
+        mock_settlement_lock.return_value.__exit__.assert_called_once()
 
         workflow.return_value.process_existing_file.assert_called_once_with(
             message["settlement_file_id"]
@@ -371,3 +381,13 @@ def test_repeated_failure_does_not_requeue(
     )
 
     channel.basic_ack.assert_not_called()
+
+def test_lock_failure_prevents_processing(consumer, message, mock_settlement_lock):
+    mock_settlement_lock.side_effect = RuntimeError("Lock unavailable")
+    with (
+        patch("app.modules.reconciliation.consumer.SettlementStorage") as storage,
+        pytest.raises(RuntimeError, match="Lock unavailable"),
+    ):
+        consumer.process_event(message)
+    storage.assert_not_called()
+    consumer.publisher.publish_reconciliation_completed.assert_not_called()

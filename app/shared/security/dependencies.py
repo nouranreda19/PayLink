@@ -57,7 +57,8 @@ def get_current_user(
             detail="User not found.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if user.status != "ACTIVE":
+
+    if (user.status or "").upper() not in {"ACTIVE", "BLOCKED"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is not active.",
