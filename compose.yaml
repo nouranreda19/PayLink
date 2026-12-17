@@ -26,6 +26,7 @@ services:
       ELECTROCO_BASE_URL: "http://electroco:8001"
       AQUACO_BASE_URL: "http://aquaco:8002"
       TOPUPNET_BASE_URL: "http://topupnet:8003"
+      TOPUPNET_CALLBACK_URL: "http://app:8000/api/v1/payments/callbacks/TOPUP_NET"
     ports:
       - "8000:8000"
     volumes:
