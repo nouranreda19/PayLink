@@ -1,4 +1,4 @@
-
+import os
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -29,16 +29,15 @@ class AquaCoAdapter:
 
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:8002",
+        base_url: str | None = None,
         timeout: float = 10.0,
     ) -> None:
+        resolved_base_url = base_url or os.getenv(
+            "AQUACO_BASE_URL", "http://127.0.0.1:8002"
+        )
 
-        # Address of the AquaCo mock server.
-        self.base_url = base_url.rstrip("/")
-
-        # Maximum time to wait for AquaCo.
+        self.base_url = resolved_base_url.rstrip("/")
         self.timeout = timeout
-
     # --------------------------------------------------
     # 1. BUILD SOAP REQUEST
     # --------------------------------------------------

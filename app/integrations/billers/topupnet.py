@@ -1,4 +1,4 @@
-
+import os
 from decimal import Decimal
 from typing import Any
 
@@ -16,15 +16,21 @@ class TopUpNetAdapter:
 
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:8003",
-        callback_url: str = (
-            "http://127.0.0.1:8000/api/v1/payments/"
-            "callbacks/TOPUP_NET"
-        ),
+        base_url: str | None = None,
+        callback_url: str | None = None,
         timeout: float = 10.0,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.callback_url = callback_url
+        resolved_base_url = base_url or os.getenv(
+            "TOPUPNET_BASE_URL", "http://127.0.0.1:8003"
+        )
+
+        self.base_url = resolved_base_url.rstrip("/")
+
+        self.callback_url = callback_url or os.getenv(
+            "TOPUPNET_CALLBACK_URL",
+            "http://127.0.0.1:8000/api/v1/payments/callbacks/TOPUP_NET",
+        )
+
         self.timeout = timeout
 
     def inquire(
