@@ -1,10 +1,11 @@
-from fastapi import Depends, FastAPI, HTTPException
+﻿from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.modules.accounts_wallet.api.router import (
     admin_router,
     auth_router,
+    support_router,
 )
 from app.modules.accounts_wallet.api.router import router as wallet_router
 from app.modules.biller_catalog.router import router as catalog_router
@@ -33,6 +34,7 @@ app.dependency_overrides[get_payment_service] = build_payment_service
 
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(support_router)
 app.include_router(wallet_router)
 app.include_router(payments_router)
 app.include_router(catalog_router)

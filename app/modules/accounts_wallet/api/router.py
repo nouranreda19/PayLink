@@ -1,3 +1,4 @@
+
 from typing import Annotated
 from uuid import UUID
 
@@ -6,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.integrations.top_up.simulator import SimulatedTopUpAdapter
 from app.modules.accounts_wallet.api.schemas import (
+    AccountActionRequest,
+    AccountActionResponse,
     LoginRequest,
     RegisterRequest,
     RegisterResponse,
@@ -20,6 +23,13 @@ from app.modules.accounts_wallet.api.schemas import (
 )
 from app.modules.accounts_wallet.models import User
 from app.modules.accounts_wallet.repo.wallet_adapter import WalletAdapter
+from app.modules.accounts_wallet.service.account_block_service import (
+    AccountAlreadyBlockedError,
+    AccountBlockService,
+    AccountNotBlockedError,
+    AccountNotFoundError,
+    InvalidAccountStatusError,
+)
 from app.modules.accounts_wallet.service.registration_service import (
     EmailAlreadyExistsError,
     PhoneAlreadyExistsError,
@@ -45,7 +55,7 @@ from app.shared.security.password import verify_password
 router = APIRouter(prefix="/api/v1/wallet", tags=["wallet"])
 auth_router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
 admin_router = APIRouter(prefix="/api/v1/admin/users", tags=["admin"])
-
+support_router = APIRouter(prefix="/api/v1/support/users", tags=["support"])
 
 
 def get_wallet_adapter(
@@ -69,10 +79,23 @@ def get_top_up_service(
         audit_service=audit,
     )
 
+
 def get_verification_service(
     db: Annotated[Session, Depends(get_db)],
 ) -> VerificationService:
     return VerificationService(
+        db=db,
+        audit_service=AuditAdapter(
+            db=db,
+            clock=SystemClock(),
+        ),
+    )
+
+
+def get_account_block_service(
+    db: Annotated[Session, Depends(get_db)],
+) -> AccountBlockService:
+    return AccountBlockService(
         db=db,
         audit_service=AuditAdapter(
             db=db,
@@ -109,7 +132,7 @@ def register(
         ) from None
 
     return RegisterResponse(
-        user_id=UUID(user.id),
+        user_id=UUID(str(user.id)),
         wallet_id=UUID(wallet.id),
         full_name=user.full_name,
         phone_number=user.phone_number,
@@ -140,7 +163,9 @@ def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if user.status != "ACTIVE":
+    # Blocked users may authenticate, but their permissions
+    # remain restricted by the individual endpoints.
+    if (user.status or "").upper() not in {"ACTIVE", "BLOCKED"}:
         raise HTTPException(
             status_code=403,
             detail="Account is not active.",
@@ -152,7 +177,7 @@ def login(
 
     return TokenResponse(
         access_token=token,
-        user_id=UUID(user.id),
+        user_id=UUID(str(user.id)),
         role=user.role,
     )
 
@@ -268,6 +293,18 @@ def top_up_wallet(
     ],
     service: Annotated[TopUpService, Depends(get_top_up_service)],
 ) -> TopUpResponse:
+
+    # A permanent block with no expiry is a manual Support block.
+    # Velocity blocks have an expiry timestamp and may still top up.
+    if (
+        (current_user.status or "").upper() == "BLOCKED"
+        and current_user.blocked_until is None
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Top-up is not allowed for accounts blocked by Support.",
+        )
+
     if current_user.wallet is None:
         raise HTTPException(
             status_code=404,
@@ -295,6 +332,7 @@ def top_up_wallet(
         status=result.status.value,
         reason=result.reason,
     )
+
 
 @admin_router.post(
     "/{user_id}/verification/upgrade",
@@ -337,6 +375,95 @@ def upgrade_user_to_verified(
         ) from exc
 
     return VerificationUpgradeResponse(
-        user_id=UUID(user.id),
+        user_id=UUID(str(user.id)),
         verification_level=user.verification_level,
+    )
+
+
+@support_router.post(
+    "/{user_id}/block",
+    response_model=AccountActionResponse,
+)
+def block_user(
+    user_id: UUID,
+    request: AccountActionRequest,
+    db: Annotated[Session, Depends(get_db)],
+    support: Annotated[
+        User,
+        Depends(require_roles("SUPPORT")),
+    ],
+) -> AccountActionResponse:
+    service = get_account_block_service(db)
+
+    try:
+        user = service.block_account(
+            user_id=user_id,
+            actor=AuditActor(
+                actor_id=str(support.id),
+                actor_role=support.role,
+            ),
+            reason=request.reason,
+        )
+
+    except AccountNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=str(exc),
+        ) from exc
+
+    except (
+        AccountAlreadyBlockedError,
+        InvalidAccountStatusError,
+    ) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
+
+    return AccountActionResponse(
+        user_id=UUID(str(user.id)),
+        status=user.status,
+    )
+
+
+@support_router.post(
+    "/{user_id}/unblock",
+    response_model=AccountActionResponse,
+)
+def unblock_user(
+    user_id: UUID,
+    request: AccountActionRequest,
+    db: Annotated[Session, Depends(get_db)],
+    support: Annotated[
+        User,
+        Depends(require_roles("SUPPORT")),
+    ],
+) -> AccountActionResponse:
+    service = get_account_block_service(db)
+
+    try:
+        user = service.unblock_account(
+            user_id=user_id,
+            actor=AuditActor(
+                actor_id=str(support.id),
+                actor_role=support.role,
+            ),
+            reason=request.reason,
+        )
+
+    except AccountNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=str(exc),
+        ) from exc
+
+    except AccountNotBlockedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
+
+    return AccountActionResponse(
+        user_id=UUID(str(user.id)),
+        status=user.status,
     )
