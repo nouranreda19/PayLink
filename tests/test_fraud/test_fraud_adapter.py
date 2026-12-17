@@ -244,3 +244,21 @@ def test_expired_block_is_removed_from_database(fraud_env):
     assert user.status == "active"
     assert user.blocked_until is None
     assert user.block_reason is None
+
+def test_support_blocked_account_is_rejected_with_reason(fraud_env):
+    db, _, adapter, user_id, _, _ = fraud_env
+
+    user = db.get(User, user_id)
+    user.status = "BLOCKED"
+    user.blocked_until = None
+    user.block_reason = "Suspicious activity"
+
+    db.commit()
+
+    result = adapter.check(
+        UUID(user_id),
+        Decimal("100.00"),
+    )
+
+    assert result.passed is False
+    assert result.reason == "Suspicious activity"

@@ -111,3 +111,19 @@ class VerificationUpgradeRequest(BaseModel):
 class VerificationUpgradeResponse(BaseModel):
     user_id: UUID
     verification_level: str
+
+class AccountActionRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=255)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Reason is required.")
+        return value
+
+
+class AccountActionResponse(BaseModel):
+    user_id: UUID
+    status: str
