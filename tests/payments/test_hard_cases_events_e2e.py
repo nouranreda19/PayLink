@@ -1,7 +1,6 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
-from app.shared.security.dependencies import get_current_user
 from uuid import UUID
 
 import pytest
@@ -33,6 +32,7 @@ from app.shared.database import Base
 from app.shared.ports.audit_service import AuditActor
 from app.shared.ports.biller_port import BillerPayStatus
 from app.shared.ports.event_publisher_port import NoOpEventPublisher
+from app.shared.security.dependencies import get_current_user
 from tests.payments.fakes import FakeBillerPort
 
 
