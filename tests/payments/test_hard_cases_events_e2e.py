@@ -524,10 +524,10 @@ def test_support_search_agent_payment_and_broker_events_e2e(e2e_env):
 
     app.dependency_overrides[get_payment_service] = lambda: svc
 
-    app.dependency_overrides[get_current_user] = lambda: {
-    "id": "support-e2e-user",
-    "role": "support",
-}
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id="support-e2e-user",
+        role="support",
+    )
 
     try:
         client = TestClient(app)

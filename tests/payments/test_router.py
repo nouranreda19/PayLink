@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.modules.accounts_wallet.models import User
 from app.modules.payments.router import get_payment_service, router
 from app.modules.payments.service import PaymentService
 from app.shared.clock import FakeClock
@@ -143,22 +144,34 @@ def test_http_inquire_pay_idempotency_and_lookup(api_client):
     # 1. من غير JWT -> 401 Unauthorized
     unauth_res = client.get(f"/api/v1/payments/{ref}")
     assert unauth_res.status_code == 401
+    assert client.get("/api/v1/payments/search").status_code == 401
 
     # 2. عميل تاني غير صاحب العملية -> 403 Forbidden
-    client.app.dependency_overrides[get_current_user] = lambda: {
-        "id": OTHER_CUST_ID,
-        "role": "customer",
-    }
+    client.app.dependency_overrides[get_current_user] = lambda: User(
+        id=OTHER_CUST_ID,
+        role="customer",
+    )
     forbidden_res = client.get(f"/api/v1/payments/{ref}")
     assert forbidden_res.status_code == 403
+    other_search = client.get("/api/v1/payments/search", params={"reference": ref})
+    assert other_search.status_code == 200
+    assert other_search.json()["total"] == 0
+    forbidden_search = client.get(
+        "/api/v1/payments/search", params={"customer_id": CUST_ID}
+    )
+    assert forbidden_search.status_code == 403
 
     # 3. صاحب العملية نفسه -> 200 OK
-    client.app.dependency_overrides[get_current_user] = lambda: {
-        "id": CUST_ID,
-        "role": "customer",
-    }
+    client.app.dependency_overrides[get_current_user] = lambda: User(
+        id=CUST_ID,
+        role="customer",
+    )
     detail_res = client.get(f"/api/v1/payments/{ref}")
     assert detail_res.status_code == 200
+    owner_search = client.get("/api/v1/payments/search", params={"reference": ref})
+    assert owner_search.status_code == 200
+    assert owner_search.json()["total"] == 1
+    assert owner_search.json()["items"][0]["reference"] == ref
     detail = detail_res.json()
     assert detail["reference"] == ref
     assert [s["to_state"] for s in detail["state_history"]] == [
@@ -169,12 +182,15 @@ def test_http_inquire_pay_idempotency_and_lookup(api_client):
     ]
 
     # 4. موظف Support -> 200 OK
-    client.app.dependency_overrides[get_current_user] = lambda: {
-        "id": "99999999-9999-9999-9999-999999999999",
-        "role": "support",
-    }
+    client.app.dependency_overrides[get_current_user] = lambda: User(
+        id="99999999-9999-9999-9999-999999999999",
+        role="support",
+    )
     support_res = client.get(f"/api/v1/payments/{ref}")
     assert support_res.status_code == 200
+    support_search = client.get("/api/v1/payments/search", params={"reference": ref})
+    assert support_search.status_code == 200
+    assert support_search.json()["total"] == 1
 
 
 def test_http_callback_and_due_tasks_sweep(api_client):
