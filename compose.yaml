@@ -27,6 +27,7 @@ services:
       AQUACO_BASE_URL: "http://aquaco:8002"
       TOPUPNET_BASE_URL: "http://topupnet:8003"
       TOPUPNET_CALLBACK_URL: "http://app:8000/api/v1/payments/callbacks/TOPUP_NET"
+      TOPUP_NET_CALLBACK_SECRET: "${TOPUP_NET_CALLBACK_SECRET:?Set TOPUP_NET_CALLBACK_SECRET}"
     ports:
       - "8000:8000"
     volumes:
@@ -187,6 +188,8 @@ services:
     image: paylink-topupnet
     container_name: paylink-topupnet
     command: uvicorn mock_billers.topupnet.main:app --host 0.0.0.0 --port 8003
+    environment:
+      TOPUP_NET_CALLBACK_SECRET: "${TOPUP_NET_CALLBACK_SECRET:?Set TOPUP_NET_CALLBACK_SECRET}"
     ports:
       - "8003:8003"
     healthcheck:

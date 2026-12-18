@@ -31,15 +31,27 @@ cd PayLink
 
 Create a `.env` file in the project root directory and configure the required environment variables.
 
-At minimum, configure:
-
 ```env
 DB_PASSWORD=YourStrongPassword123!
+JWT_SECRET_KEY=ReplaceWithGeneratedSecret
+RABBITMQ_USER=YourRabbitMQUsername
+RABBITMQ_PASSWORD=YourRabbitMQPassword
+TOPUP_NET_CALLBACK_SECRET=ReplaceWithGeneratedCallbackSecret
 ```
 
-Replace the example password with your own strong SQL Server password.
+Replace the example values with your own configuration.
+The RabbitMQ credentials must match an existing broker user
+with permissions for the configured virtual host.
 
-Do not commit the `.env` file to GitHub.
+The `TOPUP_NET_CALLBACK_SECRET` is required for HMAC-SHA256
+authentication of TopUpNet callbacks. Docker Compose passes
+the same secret to both the PayLink application and the
+TopUpNet mock biller.
+
+Use strong, independently generated secrets for JWT
+authentication and callback authentication.
+
+Do not commit the `.env` file or actual secrets to GitHub.
 
 ### 3. Build and start the containers
 

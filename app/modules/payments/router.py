@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
 
 from app.integrations.billers.topupnet import TopUpNetAdapter
+from app.modules.accounts_wallet.models import User
 from app.modules.payments.commands import (
     HandleBillerCallbackCommand,
     PaymentCommandInvoker,
@@ -190,17 +191,16 @@ def run_due_payment_tasks(
 @router.get("/search", response_model=PaymentSearchResponse)
 def search_payments(
     service: Annotated[PaymentService, Depends(get_payment_service)],
-    current_user: Annotated[dict, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
     reference: Annotated[str | None, Query()] = None,
     customer_id: Annotated[str | None, Query()] = None,
     agent_id: Annotated[str | None, Query()] = None,
     state: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> PaymentSearchResponse:
-    role = str(current_user.get("role", "")).lower()
-    user_id = str(current_user.get("id") or current_user.get("sub", ""))
+    role = str(current_user.role).lower()
+    user_id = str(current_user.id)
 
-    # لو عميل عادي (مش admin ولا support): يشوف مدفوعاته هو فقط
     if role not in ("admin", "support"):
         if customer_id and customer_id != user_id:
             raise HTTPException(
@@ -229,10 +229,9 @@ def get_payment_detail(
     except PaymentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
-    role = str(current_user.get("role", "")).lower()
-    user_id = str(current_user.get("id") or current_user.get("sub", ""))
+    role = str(current_user.role).lower()
+    user_id = str(current_user.id)
 
-    # التحقق من الملكية أو الصلاحية (Admin / Support)
     owner_id = str(getattr(detail, "customer_id", "") or "")
     if role not in ("admin", "support") and owner_id and owner_id != user_id:
         raise HTTPException(
