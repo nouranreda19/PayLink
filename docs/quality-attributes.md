@@ -42,13 +42,13 @@ recovery from temporary failures.
 wallet operations, callback handling, notification failures and
 concurrent reconciliation. A Docker reconciliation recovery test
 processed three pending files successfully, and a repeated execution
-found no remaining files.
+found no remaining files. A live fault-isolation test verified that
+AquaCo payments continued successfully during an ElectroCo timeout.
 
 **Trade-off:** SQL Server and RabbitMQ remain potential single points
 of failure. Database commits and event publication are not fully
 atomic. Transactional outbox and infrastructure redundancy are
-possible future improvements. Cross-biller outage testing is still
-needed to fully demonstrate NFR-3.
+possible future improvements.
 
 ## Modifiability
 
@@ -61,11 +61,36 @@ through administrative APIs without redeployment.
 
 **Evidence:** The ElectroCo v2 change was isolated within its integration
 adapter. The dummy biller demonstrates that a new integration can be
-added without changing unrelated business modules. The final local
-regression run on 17 December 2026 passed 617 tests, with 93% statement
-coverage across Catalog, Fees, Fraud, Reconciliation and Reporting.
-CI also enforces a domain coverage threshold above 70%.
+added without changing unrelated business modules. The local regression
+run on 17 December 2026 passed 617 tests, with 93% statement coverage
+across Catalog, Fees, Fraud, Reconciliation and Reporting.
+CI also enforces a domain coverage threshold of 70.1%.
 
 **Trade-off:** Shared database schemas and interface contracts still
 require coordination between modules. Adding new strategies, fraud
 rules or biller adapters may require registration changes.
+
+### Final Verification Results
+
+| Metric | Result |
+|---|---|
+| Total tests passed | 621 |
+| Failed tests | 0 |
+| Pytest warnings | 3 |
+| Domain logic coverage | 90.66% |
+| Required coverage threshold | 70.1% |
+| Ruff linting | Passed |
+| Alembic migration head | 7d5ca06f201e |
+| CI pipeline | Passed |
+| Docker image build | Successful |
+| Docker image publishing | Successful |
+| CI image local deployment | Passed |
+| Application image rollback | Passed |
+| Final CI image redeployment | Passed |
+| Application health check | Healthy |
+| Database connectivity | Connected |
+
+The final CI pipeline successfully passed all 621 tests
+and achieved 90.66% statement coverage across the
+selected domain logic components, exceeding the
+required coverage threshold of 70.1%.
